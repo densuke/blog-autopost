@@ -19,6 +19,7 @@ pub struct FacebookClient {
 }
 
 impl FacebookClient {
+    /// ページID（数値ID）とページアクセストークン（ユーザートークンではない）で作る。
     pub fn new(
         page_id: String,
         page_access_token: String,
@@ -64,7 +65,7 @@ impl FacebookClient {
             .unwrap_or("詳細不明");
         let hint = match code {
             Some(190) => "（ページアクセストークンの期限切れ、または無効です。再取得してください）",
-            Some(10) | Some(200) => {
+            Some(10) | Some(200..=299) => {
                 "（権限不足です。pages_manage_posts 等の許可とページの役割を確認してください）"
             }
             _ => "",
@@ -78,7 +79,55 @@ impl FacebookClient {
         )
     }
 
-    async fn send_form(&self, path: &str, form: Vec<(&str, String)>) -> anyhow::Result<PostResult> {
+    /// 本文中の最初の http(s) URL を取り出す。
+    fn first_url_in_text(text: &str) -> Option<String> {
+        text.split_whitespace()
+            .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+            .map(|w| w.trim_end_matches(['。', '、', ')', '）']).to_string())
+    }
+
+    /// ローカル画像を未公開写真としてアップロードし、media_fbidを返す。
+    async fn upload_local_photo(&self, path: &str) -> anyhow::Result<String> {
+        let bytes = std::fs::read(path)?;
+        let mime = if path.ends_with(".png") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name("image.jpg")
+            .mime_str(mime)?;
+        let form = reqwest::multipart::Form::new()
+            .part("source", part)
+            .text("published", "false");
+        let url = format!("{}/{}/photos", self.base_url, self.page_id);
+        let response = self
+            .client
+            .post(&url)
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", self.page_access_token),
+            )
+            .multipart(form)
+            .send()
+            .await?;
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            anyhow::bail!("{}", Self::describe_error(status, &body));
+        }
+        let id = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|i| i.as_str().map(|s| s.to_string())))
+            .ok_or_else(|| anyhow::anyhow!("Facebook写真アップロードでidが返りませんでした"))?;
+        Ok(id)
+    }
+
+    async fn send_form(
+        &self,
+        path: &str,
+        form: Vec<(String, String)>,
+    ) -> anyhow::Result<PostResult> {
         let url = format!("{}/{}/{}", self.base_url, self.page_id, path);
         let response = self
             .client
@@ -126,23 +175,70 @@ impl SnsClient for FacebookClient {
     }
 
     async fn post(&self, content: &PostContent) -> anyhow::Result<PostResult> {
-        // 画像URLがある場合は写真投稿にし、リンクはキャプション末尾へ付ける。
-        if let Some(image_url) = &content.image_url {
-            let mut caption = content.text.clone();
-            if let Some(link_url) = &content.link_url {
-                caption = format!("{}\n{}", caption, link_url);
+        // リンクは明示指定を優先し、無ければ本文中の最初のURLを使う
+        // (runnerは記事URLを本文に埋め込み、link_urlを渡さないため)。
+        let link_url = content
+            .link_url
+            .clone()
+            .or_else(|| Self::first_url_in_text(&content.text));
+
+        // ローカル添付画像: 未公開写真として上げ、feedのattached_mediaにまとめる。
+        if let Some(paths) = &content.media_paths
+            && !paths.is_empty()
+        {
+            let mut media_fbids = Vec::new();
+            for path in paths {
+                match self.upload_local_photo(path).await {
+                    Ok(id) => media_fbids.push(id),
+                    Err(e) => println!("Warning: Failed to upload local media to Facebook: {}", e),
+                }
             }
-            return self
-                .send_form(
-                    "photos",
-                    vec![("url", image_url.clone()), ("caption", caption)],
-                )
-                .await;
+            if !media_fbids.is_empty() {
+                let mut form = vec![("message".to_string(), content.text.clone())];
+                if let Some(link) = &link_url {
+                    form.push(("link".to_string(), link.clone()));
+                }
+                for (i, id) in media_fbids.iter().enumerate() {
+                    form.push((
+                        format!("attached_media[{}]", i),
+                        format!("{{\"media_fbid\":\"{}\"}}", id),
+                    ));
+                }
+                return self.send_form("feed", form).await;
+            }
+            println!(
+                "Warning: Facebookへのローカル画像アップロードに失敗したため、本文のみ投稿します"
+            );
         }
 
-        let mut form = vec![("message", content.text.clone())];
-        if let Some(link_url) = &content.link_url {
-            form.push(("link", link_url.clone()));
+        // 画像URLがある場合は写真投稿にする。失敗したらfeedへ劣化運転する
+        // (og:imageが取得できないだけで記事投稿全体を失敗させない)。
+        if let Some(image_url) = &content.image_url {
+            let mut caption = content.text.clone();
+            if let Some(link) = &link_url {
+                caption = format!("{}\n{}", caption, link);
+            }
+            let photo_result = self
+                .send_form(
+                    "photos",
+                    vec![
+                        ("url".to_string(), image_url.clone()),
+                        ("caption".to_string(), caption),
+                    ],
+                )
+                .await?;
+            if photo_result.success {
+                return Ok(photo_result);
+            }
+            println!(
+                "Warning: Facebook写真投稿に失敗したため、リンク投稿へ切り替えます: {}",
+                photo_result.error_message.as_deref().unwrap_or("")
+            );
+        }
+
+        let mut form = vec![("message".to_string(), content.text.clone())];
+        if let Some(link) = &link_url {
+            form.push(("link".to_string(), link.clone()));
         }
         self.send_form("feed", form).await
     }
@@ -265,6 +361,85 @@ mod tests {
     fn 空のpage_idやトークンは弾く() {
         assert!(FacebookClient::new("".into(), "tok".into(), "a".into()).is_err());
         assert!(FacebookClient::new("123".into(), "".into(), "a".into()).is_err());
+    }
+
+    #[tokio::test]
+    async fn 写真投稿が失敗したらfeedへ劣化運転する() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/photos"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {"message": "Could not fetch image", "code": 100}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/feed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "1234567890_333"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "記事 https://example.com/post".to_string(),
+            image_url: Some("https://example.com/thumb.webp".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+        assert_eq!(result.post_id.as_deref(), Some("1234567890_333"));
+    }
+
+    #[tokio::test]
+    async fn ローカル画像はattached_mediaで投稿する() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/photos"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "555"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/feed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "1234567890_444"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = std::env::temp_dir().join("fb-test-media");
+        std::fs::create_dir_all(&dir).expect("一時ディレクトリ");
+        let file = dir.join("img.jpg");
+        std::fs::write(&file, b"dummy").expect("一時ファイル");
+
+        let content = PostContent {
+            text: "写真付き".to_string(),
+            media_paths: Some(vec![file.to_string_lossy().to_string()]),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let feed_body = String::from_utf8_lossy(&requests[1].body);
+        assert!(feed_body.contains("attached_media"), "body: {}", feed_body);
+        assert!(feed_body.contains("555"), "body: {}", feed_body);
+    }
+
+    #[test]
+    fn 本文中のurlをリンクとして取り出す() {
+        assert_eq!(
+            FacebookClient::first_url_in_text("記事はこちら https://example.com/a 。"),
+            Some("https://example.com/a".to_string())
+        );
+        assert_eq!(FacebookClient::first_url_in_text("URLなし"), None);
     }
 
     #[test]

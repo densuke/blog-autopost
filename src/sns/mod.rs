@@ -103,11 +103,17 @@ pub fn build_client(
             page_id,
             page_access_token,
             name,
-        } => {
-            facebook::FacebookClient::new(page_id.clone(), page_access_token.clone(), name.clone())
-                .ok()
-                .map(|c| Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>)
-        }
+        } => match facebook::FacebookClient::new(
+            page_id.clone(),
+            page_access_token.clone(),
+            name.clone(),
+        ) {
+            Ok(c) => Some(Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>),
+            Err(e) => {
+                println!("Warning: Facebook({}) を初期化できません: {}", name, e);
+                None
+            }
+        },
         SnsConfig::X {
             consumer_key,
             consumer_secret,

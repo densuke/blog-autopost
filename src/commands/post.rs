@@ -94,9 +94,13 @@ pub async fn run(args: PostArgs, config_data: &Config, cli: &Cli) -> anyhow::Res
                 name,
             } => {
                 if selector.matches("facebook", name) {
-                    let pid = instance_url.clone().unwrap_or_else(|| page_id.clone());
-                    let tok = token.clone().unwrap_or_else(|| page_access_token.clone());
-                    if let Ok(client) = FacebookClient::new(pid, tok, name.clone()) {
+                    // --instance-url/--token の上書きは他SNS向けの値が混ざりうるため、
+                    // Facebookではconfigの値だけを使う（トークンの誤送出防止）。
+                    if let Ok(client) = FacebookClient::new(
+                        page_id.clone(),
+                        page_access_token.clone(),
+                        name.clone(),
+                    ) {
                         sns_clients.push(std::sync::Arc::new(client));
                     }
                 }
