@@ -61,6 +61,10 @@ sns:
     instance_url: "https://misskey.example"
     access_token: "<MISSKEY_ACCESS_TOKEN>"
     is_sensitive: false
+  - type: facebook
+    name: "facebook-main"
+    page_id: "<FACEBOOK_PAGE_ID>"
+    page_access_token: "<FACEBOOK_PAGE_ACCESS_TOKEN>"
   # Threads と Tumblr は設定を書けますが、Rust 版には投稿クライアントの
   # 実装がありません (移植対象外)。設定しても投稿はスキップされます。
   # MCP の sns 引数で名指しした場合は未対応であるとエラーが返ります。

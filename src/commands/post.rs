@@ -4,8 +4,8 @@
 
 use blog_autopost_rs::config::{self, Config};
 use blog_autopost_rs::sns::{
-    bluesky::BlueskyClient, mastodon::MastodonClient, misskey::MisskeyClient, models::PostContent,
-    traits::SnsClient, x::XClient,
+    bluesky::BlueskyClient, facebook::FacebookClient, mastodon::MastodonClient,
+    misskey::MisskeyClient, models::PostContent, traits::SnsClient, x::XClient,
 };
 
 use crate::cli::Cli;
@@ -88,6 +88,23 @@ pub async fn run(args: PostArgs, config_data: &Config, cli: &Cli) -> anyhow::Res
                     }
                 }
             }
+            config::SnsConfig::Facebook {
+                page_id,
+                page_access_token,
+                name,
+            } => {
+                if selector.matches("facebook", name) {
+                    // --instance-url/--token の上書きは他SNS向けの値が混ざりうるため、
+                    // Facebookではconfigの値だけを使う（トークンの誤送出防止）。
+                    if let Ok(client) = FacebookClient::new(
+                        page_id.clone(),
+                        page_access_token.clone(),
+                        name.clone(),
+                    ) {
+                        sns_clients.push(std::sync::Arc::new(client));
+                    }
+                }
+            }
             config::SnsConfig::X {
                 consumer_key,
                 consumer_secret,
@@ -142,6 +159,15 @@ pub async fn run(args: PostArgs, config_data: &Config, cli: &Cli) -> anyhow::Res
                 .clone()
                 .expect("password must be provided via CLI (token) or config.yml");
             let client = BlueskyClient::new(id, pw, "CLI_User".to_string())?;
+            sns_clients.push(std::sync::Arc::new(client));
+        } else if first_sns == "facebook" {
+            let page_id = instance_url
+                .clone()
+                .expect("page_id must be provided via CLI (instance_url) or config.yml");
+            let tok = token
+                .clone()
+                .expect("page access token must be provided via CLI (token) or config.yml");
+            let client = FacebookClient::new(page_id, tok, "CLI_User".to_string())?;
             sns_clients.push(std::sync::Arc::new(client));
         } else if first_sns == "x" {
             println!(

@@ -37,6 +37,7 @@ impl TimingManager {
                 crate::config::SnsConfig::Mastodon { name, .. } => name,
                 crate::config::SnsConfig::Misskey { name, .. } => name,
                 crate::config::SnsConfig::Bluesky { name, .. } => name,
+                crate::config::SnsConfig::Facebook { name, .. } => name,
                 crate::config::SnsConfig::X { name, .. } => name,
                 crate::config::SnsConfig::Threads { name, .. } => name,
                 crate::config::SnsConfig::Tumblr { name, .. } => name,
