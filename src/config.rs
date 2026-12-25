@@ -150,6 +150,12 @@ pub enum SnsConfig {
         access_token: String,
         access_token_secret: String,
     },
+    #[serde(rename = "facebook")]
+    Facebook {
+        name: String,
+        page_id: String,
+        page_access_token: String,
+    },
     #[serde(rename = "threads")]
     Threads {
         name: String,

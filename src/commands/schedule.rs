@@ -83,6 +83,7 @@ async fn run_with_paths(
                         config::SnsConfig::Mastodon { name, .. } => name,
                         config::SnsConfig::Misskey { name, .. } => name,
                         config::SnsConfig::Bluesky { name, .. } => name,
+                        config::SnsConfig::Facebook { name, .. } => name,
                         config::SnsConfig::X { name, .. } => name,
                         config::SnsConfig::Threads { name, .. } => name,
                         config::SnsConfig::Tumblr { name, .. } => name,

@@ -92,6 +92,24 @@ pub fn list_sns(config: &config::Config) {
                     }
                 );
             }
+            config::SnsConfig::Facebook {
+                name,
+                page_id,
+                page_access_token,
+            } => {
+                println!("{}. {}", num, name);
+                println!("   SNS種別: facebook");
+                println!("   ページID: {}", page_id);
+                let has_creds = !page_id.is_empty() && !page_access_token.is_empty();
+                println!(
+                    "   認証情報: {}",
+                    if has_creds {
+                        "設定済み"
+                    } else {
+                        "不完全"
+                    }
+                );
+            }
             config::SnsConfig::Threads {
                 name,
                 user_id,

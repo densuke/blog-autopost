@@ -13,7 +13,8 @@ use crate::config::SnsConfig;
 use crate::sns::models::{PostContent, PostResult};
 use crate::sns::traits::SnsClient;
 use crate::sns::{
-    bluesky::BlueskyClient, mastodon::MastodonClient, misskey::MisskeyClient, x::XClient,
+    bluesky::BlueskyClient, facebook::FacebookClient, mastodon::MastodonClient,
+    misskey::MisskeyClient, x::XClient,
 };
 
 /// Web UI へ返す SNS アカウント1件分の情報。
@@ -46,6 +47,7 @@ pub fn sns_account_name(sns: &SnsConfig) -> Option<&str> {
         SnsConfig::Mastodon { name, .. }
         | SnsConfig::Misskey { name, .. }
         | SnsConfig::Bluesky { name, .. }
+        | SnsConfig::Facebook { name, .. }
         | SnsConfig::X { name, .. }
         | SnsConfig::Threads { name, .. }
         | SnsConfig::Tumblr { name, .. } => Some(name),
@@ -59,6 +61,7 @@ pub fn sns_type_name(sns: &SnsConfig) -> Option<&'static str> {
         SnsConfig::Mastodon { .. } => Some("mastodon"),
         SnsConfig::Misskey { .. } => Some("misskey"),
         SnsConfig::Bluesky { .. } => Some("bluesky"),
+        SnsConfig::Facebook { .. } => Some("facebook"),
         SnsConfig::X { .. } => Some("x"),
         SnsConfig::Threads { .. } => Some("threads"),
         SnsConfig::Tumblr { .. } => Some("tumblr"),
@@ -73,6 +76,7 @@ pub fn sns_display_label(sns: &SnsConfig) -> Option<String> {
         SnsConfig::Mastodon { .. } => "Mastodon",
         SnsConfig::Misskey { .. } => "Misskey",
         SnsConfig::Bluesky { .. } => "Bluesky",
+        SnsConfig::Facebook { .. } => "Facebook",
         SnsConfig::X { .. } => "X",
         SnsConfig::Threads { .. } => "Threads",
         SnsConfig::Tumblr { .. } => "Tumblr",
@@ -654,6 +658,7 @@ pub async fn post_now_schedule(
             SnsConfig::Mastodon { name, .. } => name,
             SnsConfig::Misskey { name, .. } => name,
             SnsConfig::Bluesky { name, .. } => name,
+            SnsConfig::Facebook { name, .. } => name,
             SnsConfig::X { name, .. } => name,
             _ => continue,
         };
@@ -695,6 +700,19 @@ pub async fn post_now_schedule(
                     if let Ok(client) =
                         BlueskyClient::new(identifier.clone(), password.clone(), name.clone())
                     {
+                        sns_clients.push(Box::new(client));
+                    }
+                }
+                SnsConfig::Facebook {
+                    page_id,
+                    page_access_token,
+                    name,
+                } => {
+                    if let Ok(client) = FacebookClient::new(
+                        page_id.clone(),
+                        page_access_token.clone(),
+                        name.clone(),
+                    ) {
                         sns_clients.push(Box::new(client));
                     }
                 }

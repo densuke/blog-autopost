@@ -1,4 +1,5 @@
 pub mod bluesky;
+pub mod facebook;
 pub mod mastodon;
 pub mod misskey;
 pub mod models;
@@ -59,6 +60,7 @@ pub fn is_postable_type(sns: &crate::config::SnsConfig) -> bool {
         SnsConfig::Mastodon { .. }
             | SnsConfig::Misskey { .. }
             | SnsConfig::Bluesky { .. }
+            | SnsConfig::Facebook { .. }
             | SnsConfig::X { .. }
     )
 }
@@ -97,6 +99,15 @@ pub fn build_client(
         } => bluesky::BlueskyClient::new(identifier.clone(), password.clone(), name.clone())
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>),
+        SnsConfig::Facebook {
+            page_id,
+            page_access_token,
+            name,
+        } => {
+            facebook::FacebookClient::new(page_id.clone(), page_access_token.clone(), name.clone())
+                .ok()
+                .map(|c| Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>)
+        }
         SnsConfig::X {
             consumer_key,
             consumer_secret,
