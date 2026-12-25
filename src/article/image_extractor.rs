@@ -60,11 +60,7 @@ pub fn is_probable_image_url(url: &str) -> bool {
 
     const VIDEO_EXTS: [&str; 5] = [".mp4", ".webm", ".mov", ".m3u8", ".avi"];
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
-    if VIDEO_EXTS.iter().any(|e| path.ends_with(e)) {
-        return false;
-    }
-
-    true
+    !VIDEO_EXTS.iter().any(|e| path.ends_with(e))
 }
 
 #[async_trait]
