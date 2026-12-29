@@ -301,10 +301,10 @@ cargo run -- schedule delete post-1234567890
 
 ## 📌 対応SNSと現状の制限
 
-- **対応SNS**: X, Bluesky, Mastodon, Misskey, Facebookページ
+- **対応SNS**: X, Bluesky, Mastodon, Misskey, Facebookページ, Threads
 - **グローバルオプション**（サブコマンドより前に指定）: `--config <path>`, `--limit <n>`, `--debug`, `--verbose`, `--sensitive`, `--list-sns`, `--list-feeds`
 - **Python版にあって未対応の機能**:
-  - Threads / Tumblr プラグイン（移植対象外）
+  - Tumblr プラグイン（移植対象外）
   - `--feed`（フィード単位の絞り込み）。`check` は設定された全フィードを処理します
   - `--optimize`（直接投稿時の明示的な最適化指定）。`post` は文字数超過時の自動URL短縮のみ行います
 

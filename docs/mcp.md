@@ -322,11 +322,11 @@ curl -i -X POST http://localhost:8080/api/mcp \
 
 ## 未対応のSNS
 
-Threads と Tumblr は `config.yml` に設定を書けますが、投稿クライアントの実装がありません。`sns` 引数で名指しすると、その旨のエラーが返ります。
+Tumblr は `config.yml` に設定を書けますが、投稿クライアントの実装がありません。`sns` 引数で名指しすると、その旨のエラーが返ります。
 
 ```
 These SNS accounts are configured but posting is not implemented in this build:
-threads-main. Remove them from the 'sns' argument.
+tumblr-main. Remove them from the 'sns' argument.
 ```
 
 `sns` を省略した場合は、投稿できるSNSだけが対象になります。

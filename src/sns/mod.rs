@@ -3,6 +3,7 @@ pub mod facebook;
 pub mod mastodon;
 pub mod misskey;
 pub mod models;
+pub mod threads;
 pub mod traits;
 pub mod x;
 
@@ -51,7 +52,7 @@ pub async fn download_image(
 
 /// 投稿クライアントを構築できる SNS 種別かどうかを返す。
 ///
-/// Threads と Tumblr は `SnsConfig` に定義があるだけで、
+/// Tumblr は `SnsConfig` に定義があるだけで、
 /// `SnsClient` の実装そのものが存在しない (README の移植対象外)。
 pub fn is_postable_type(sns: &crate::config::SnsConfig) -> bool {
     use crate::config::SnsConfig;
@@ -61,6 +62,7 @@ pub fn is_postable_type(sns: &crate::config::SnsConfig) -> bool {
             | SnsConfig::Misskey { .. }
             | SnsConfig::Bluesky { .. }
             | SnsConfig::Facebook { .. }
+            | SnsConfig::Threads { .. }
             | SnsConfig::X { .. }
     )
 }
@@ -111,6 +113,18 @@ pub fn build_client(
             Ok(c) => Some(Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>),
             Err(e) => {
                 println!("Warning: Facebook({}) を初期化できません: {}", name, e);
+                None
+            }
+        },
+        SnsConfig::Threads {
+            user_id,
+            access_token,
+            name,
+        } => match threads::ThreadsClient::new(user_id.clone(), access_token.clone(), name.clone())
+        {
+            Ok(c) => Some(Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>),
+            Err(e) => {
+                println!("Warning: Threads({}) を初期化できません: {}", name, e);
                 None
             }
         },
@@ -202,7 +216,7 @@ fn matches_target(sns_conf: &crate::config::SnsConfig, targets: Option<&[String]
 
 /// 設定から SNS クライアントのリストを構築する。
 ///
-/// 対応していない種別(Threads / Tumblr / 不明な設定)はスキップする。
+/// 対応していない種別(Tumblr / 不明な設定)はスキップする。
 /// クライアントの生成に失敗したアカウントもスキップされ、残りの構築は継続する。
 ///
 /// CLI と Web UI の双方から使うため、ここに置いている。
@@ -412,6 +426,11 @@ mod tests {
                     identifier: "id".to_string(),
                     password: "pw".to_string(),
                 },
+                SnsConfig::Threads {
+                    name: "threads-main".to_string(),
+                    user_id: "12345".to_string(),
+                    access_token: "token".to_string(),
+                },
                 SnsConfig::X {
                     name: "x-main".to_string(),
                     consumer_key: "ck".to_string(),
@@ -422,12 +441,21 @@ mod tests {
             ]));
 
             let kinds: Vec<&str> = clients.iter().map(|c| c.name()).collect();
-            assert_eq!(kinds, vec!["mastodon", "misskey", "bluesky", "x"]);
+            assert_eq!(
+                kinds,
+                vec!["mastodon", "misskey", "bluesky", "threads", "x"]
+            );
 
             let accounts: Vec<&str> = clients.iter().map(|c| c.account_name()).collect();
             assert_eq!(
                 accounts,
-                vec!["mstdn-main", "misskey-main", "bsky-main", "x-main"]
+                vec![
+                    "mstdn-main",
+                    "misskey-main",
+                    "bsky-main",
+                    "threads-main",
+                    "x-main"
+                ]
             );
         }
 
@@ -435,11 +463,6 @@ mod tests {
         #[test]
         fn test_skips_unsupported_kinds() {
             let clients = build_clients_from_config(&config_with(vec![
-                SnsConfig::Threads {
-                    name: "threads-main".to_string(),
-                    user_id: "u".to_string(),
-                    access_token: "t".to_string(),
-                },
                 SnsConfig::Tumblr {
                     name: "tumblr-main".to_string(),
                     consumer_key: "ck".to_string(),
@@ -515,10 +538,13 @@ mod tests {
                     identifier: "user.example.com".to_string(),
                     password: "pw".to_string(),
                 },
-                SnsConfig::Threads {
-                    name: "threads-main".to_string(),
-                    user_id: "u".to_string(),
-                    access_token: "t".to_string(),
+                SnsConfig::Tumblr {
+                    name: "tumblr-main".to_string(),
+                    consumer_key: "ck".to_string(),
+                    consumer_secret: "cs".to_string(),
+                    oauth_token: "ot".to_string(),
+                    oauth_secret: "os".to_string(),
+                    blog_identifier: "b".to_string(),
                 },
             ])
         }
@@ -531,11 +557,19 @@ mod tests {
                 access_token: "t".to_string(),
             }));
 
-            // SnsConfig に定義があるだけで SnsClient の実装が無い
-            assert!(!is_postable_type(&SnsConfig::Threads {
+            assert!(is_postable_type(&SnsConfig::Threads {
                 name: "n".to_string(),
                 user_id: "u".to_string(),
                 access_token: "t".to_string(),
+            }));
+            // SnsConfig に定義があるだけで SnsClient の実装が無い
+            assert!(!is_postable_type(&SnsConfig::Tumblr {
+                name: "n".to_string(),
+                consumer_key: "ck".to_string(),
+                consumer_secret: "cs".to_string(),
+                oauth_token: "ot".to_string(),
+                oauth_secret: "os".to_string(),
+                blog_identifier: "b".to_string(),
             }));
             assert!(!is_postable_type(&SnsConfig::Unknown));
         }
@@ -595,12 +629,12 @@ mod tests {
 
         #[test]
         fn 名指しされた未対応種別は第2要素で返る() {
-            let targets = vec!["threads-main".to_string()];
+            let targets = vec!["tumblr-main".to_string()];
             let (clients, unsupported) = build_selected_clients(&sample_config(), Some(&targets));
 
             assert!(clients.is_empty());
             // 黙って無視せず、呼び出し側が明示できるようにする
-            assert_eq!(unsupported, vec!["threads-main".to_string()]);
+            assert_eq!(unsupported, vec!["tumblr-main".to_string()]);
         }
 
         #[test]

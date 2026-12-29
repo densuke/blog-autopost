@@ -1541,34 +1541,6 @@ mod tests {
 
     // --- 未対応SNSの明示エラー ---
 
-    /// Threads を指定すると未対応であることを明示する。
-    #[tokio::test]
-    async fn post_nowは未対応snsを明示エラーにする() {
-        let app = setup_test_app_with_config(Some(SECRET.to_string()), |config| {
-            config.sns = vec![SnsConfig::Threads {
-                name: "threads-main".to_string(),
-                user_id: "1".to_string(),
-                access_token: "t".to_string(),
-            }];
-        });
-
-        let err = call(
-            &app,
-            "post_now",
-            json!({ "text": "本文", "sns": "threads-main" }),
-        )
-        .await
-        .unwrap_err();
-
-        // 従来は黙ってスキップされ「宛先が無い」としか分からなかった
-        assert!(
-            err.to_string().contains("posting is not implemented"),
-            "実際のエラー: {}",
-            err
-        );
-        assert!(err.to_string().contains("threads-main"));
-    }
-
     /// Tumblr も同様に明示エラーになる。
     #[tokio::test]
     async fn post_nowはtumblrも明示エラーにする() {
@@ -1614,10 +1586,13 @@ mod tests {
                     instance_url: uri,
                     access_token: "t".to_string(),
                 },
-                SnsConfig::Threads {
-                    name: "threads-main".to_string(),
-                    user_id: "1".to_string(),
-                    access_token: "t".to_string(),
+                SnsConfig::Tumblr {
+                    name: "tumblr-main".to_string(),
+                    consumer_key: "k".to_string(),
+                    consumer_secret: "s".to_string(),
+                    oauth_token: "t".to_string(),
+                    oauth_secret: "s".to_string(),
+                    blog_identifier: "blog.example.com".to_string(),
                 },
             ];
         });
@@ -1640,10 +1615,13 @@ mod tests {
                     identifier: "user.example.com".to_string(),
                     password: "p".to_string(),
                 },
-                SnsConfig::Threads {
-                    name: "threads-main".to_string(),
-                    user_id: "1".to_string(),
-                    access_token: "t".to_string(),
+                SnsConfig::Tumblr {
+                    name: "tumblr-main".to_string(),
+                    consumer_key: "k".to_string(),
+                    consumer_secret: "s".to_string(),
+                    oauth_token: "t".to_string(),
+                    oauth_secret: "s".to_string(),
+                    blog_identifier: "blog.example.com".to_string(),
                 },
             ];
         });
