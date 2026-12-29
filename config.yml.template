@@ -65,14 +65,17 @@ sns:
     name: "facebook-main"
     page_id: "<FACEBOOK_PAGE_ID>"
     page_access_token: "<FACEBOOK_PAGE_ACCESS_TOKEN>"
-  # Threads と Tumblr は設定を書けますが、Rust 版には投稿クライアントの
-  # 実装がありません (移植対象外)。設定しても投稿はスキップされます。
-  # MCP の sns 引数で名指しした場合は未対応であるとエラーが返ります。
+  # Threads。user_id は Threads ユーザーID（数値）、access_token は
+  # 長期アクセストークン（60日有効）。取得手順は docs/THREADS_API_SETUP.md。
   #
   # - type: threads
   #   name: "threads-main"
   #   user_id: "<THREADS_USER_ID>"
   #   access_token: "<THREADS_ACCESS_TOKEN>"
+  #
+  # Tumblr は設定を書けますが、Rust 版には投稿クライアントの
+  # 実装がありません (移植対象外)。設定しても投稿はスキップされます。
+  # MCP の sns 引数で名指しした場合は未対応であるとエラーが返ります。
   # - type: tumblr
   #   name: "tumblr-main"
   #   consumer_key: "<TUMBLR_CONSUMER_KEY>"

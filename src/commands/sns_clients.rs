@@ -10,7 +10,7 @@ use crate::commands::sns_selector::SnsSelector;
 /// Run / Check の両コマンドで共通して使用する。
 ///
 /// クライアントを構築できなかった設定はスキップされる。理由は
-/// 未対応の種別(Threads / Tumblr / 不明な設定)の場合と、対応している種別だが
+/// 未対応の種別(Tumblr / 不明な設定)の場合と、対応している種別だが
 /// クライアントの生成に失敗した場合の2通りがあり、ここでは区別せずに
 /// 件数だけを警告する。CLIから設定の誤りに気づけるようにするための表示。
 pub fn build_sns_clients(
@@ -152,9 +152,9 @@ mod tests {
         assert_eq!(clients[0].name(), "mastodon");
     }
 
-    /// Threads と Tumblr は移植対象外のためスキップされる。
+    /// Threads は構築され、Tumblr は移植対象外のためスキップされる。
     #[test]
-    fn test_build_skips_threads_and_tumblr() {
+    fn test_build_threads_and_skips_tumblr() {
         let clients = build_sns_clients(&config_with(vec![
             SnsConfig::Threads {
                 name: "threads-main".to_string(),
@@ -171,7 +171,8 @@ mod tests {
             },
         ]));
 
-        assert!(clients.is_empty());
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].name(), "threads");
     }
 
     #[test]
