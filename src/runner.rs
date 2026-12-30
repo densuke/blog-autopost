@@ -17,6 +17,7 @@ pub struct Runner<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExt
     limit: Option<usize>,
     debug: bool,
     sensitive: bool,
+    ai_generated: bool,
 }
 
 impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runner<F, S, T, I> {
@@ -49,7 +50,14 @@ impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runne
             limit,
             debug,
             sensitive,
+            ai_generated: false,
         }
+    }
+
+    /// AI生成ポストであることを明示するかを設定する。
+    pub fn with_ai_generated(mut self, ai_generated: bool) -> Self {
+        self.ai_generated = ai_generated;
+        self
     }
 
     /// 1回分のフィードチェックと処理を実行する
@@ -145,13 +153,23 @@ impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runne
                 }
 
                 // テキスト整形
+                // AI生成注記を付与する場合は、注記分の文字数をあらかじめ上限から差し引く。
                 let link_weight = client.url_char_weight(&display_article.link);
+                let effective_max = if self.ai_generated {
+                    client.max_characters().saturating_sub(
+                        crate::sns::models::ai_generated_note_overhead(
+                            self.config.ai_generated_note.as_deref(),
+                        ),
+                    )
+                } else {
+                    client.max_characters()
+                };
                 let optimized_text = self
                     .text_optimizer
                     .optimize(
                         &display_article,
                         template,
-                        client.max_characters(),
+                        effective_max,
                         self.config.announcement_text.as_deref(),
                         link_weight,
                         &post_tags,
@@ -166,7 +184,7 @@ impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runne
                     println!(
                         "[DEBUG] Optimized text ({} chars, max {}): '{}'",
                         optimized_text.chars().count(),
-                        client.max_characters(),
+                        effective_max,
                         optimized_text
                     );
                 }
@@ -177,6 +195,8 @@ impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runne
                     media_paths: None,
                     link_url: None,
                     sensitive: self.sensitive,
+                    ai_generated: self.ai_generated,
+                    ai_generated_note: self.config.ai_generated_note.clone(),
                 };
 
                 if self.dry_run {
@@ -185,7 +205,10 @@ impl<F: FeedFetcher, S: ArticleStore, T: TextOptimizer, I: ImageExtractor> Runne
                         client.name(),
                         client.account_name()
                     );
-                    println!("[DRY RUN] Content: {}", content.text);
+                    println!(
+                        "[DRY RUN] Content: {}",
+                        content.format_text_with_ai_note(&content.text)
+                    );
                     continue;
                 }
 
@@ -355,6 +378,7 @@ mod tests {
 
         let mut config = Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![],
             templates: HashMap::new(),
@@ -449,6 +473,7 @@ mod tests {
             vec![sns_client],
             Config {
                 announcement_text: None,
+                ai_generated_note: None,
                 blog: None,
                 sns: vec![],
                 templates: HashMap::new(),
@@ -471,5 +496,97 @@ mod tests {
             .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].title, "Test 1");
+    }
+
+    struct RecordingTextOptimizer {
+        recorded_max: Arc<Mutex<Vec<usize>>>,
+    }
+
+    #[async_trait]
+    impl TextOptimizer for RecordingTextOptimizer {
+        async fn optimize(
+            &self,
+            article: &Article,
+            template: &str,
+            max_length: usize,
+            _announcement: Option<&str>,
+            _link_weight: usize,
+            _tags: &[String],
+        ) -> anyhow::Result<String> {
+            self.recorded_max.lock().unwrap().push(max_length);
+            Ok(template
+                .replace("{title}", &article.title)
+                .replace("{link}", &article.link))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_runner_with_ai_generated_reserves_note_length_and_propagates_flag() {
+        let saved_articles = Arc::new(Mutex::new(Vec::new()));
+        let posted_contents = Arc::new(Mutex::new(Vec::new()));
+        let recorded_max = Arc::new(Mutex::new(Vec::new()));
+
+        let fetcher = MockFeedFetcher {
+            articles: vec![Article {
+                title: "AI Article".to_string(),
+                link: "https://example.com/ai".to_string(),
+                published_parsed: chrono::Utc::now(),
+                image_url: None,
+                feed_name: "test-feed".to_string(),
+                tags: Vec::new(),
+            }],
+        };
+        let store = MockArticleStore {
+            saved: saved_articles,
+        };
+        let text_optimizer = RecordingTextOptimizer {
+            recorded_max: recorded_max.clone(),
+        };
+        let image_extractor = MockImageExtractor;
+        let sns_client = Arc::new(MockSnsClient {
+            name: "mastodon".to_string(),
+            posted: posted_contents.clone(),
+        });
+
+        let config = Config {
+            announcement_text: None,
+            ai_generated_note: Some("※ AI記事".to_string()),
+            blog: None,
+            sns: vec![],
+            templates: HashMap::new(),
+            default_allowed_timings: None,
+            allowed_timings_tolerance_minutes: None,
+            allowed_timings: None,
+            web_auth: None,
+            mcp: None,
+            extra: HashMap::new(),
+        };
+
+        let runner = Runner::new(
+            fetcher,
+            store,
+            text_optimizer,
+            image_extractor,
+            vec![sns_client],
+            config,
+            false,
+            None,
+            false,
+            false,
+        )
+        .with_ai_generated(true);
+
+        runner
+            .run_once("https://blog.example.com/feed.xml", "test-feed")
+            .await
+            .unwrap();
+
+        let expected_max = 280 - crate::sns::models::ai_generated_note_overhead(Some("※ AI記事"));
+        assert_eq!(*recorded_max.lock().unwrap(), vec![expected_max]);
+
+        let posted = posted_contents.lock().unwrap();
+        assert_eq!(posted.len(), 1);
+        assert!(posted[0].ai_generated);
+        assert_eq!(posted[0].ai_generated_note.as_deref(), Some("※ AI記事"));
     }
 }

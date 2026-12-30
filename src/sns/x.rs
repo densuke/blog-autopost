@@ -201,6 +201,7 @@ impl SnsClient for XClient {
         if let Some(link_url) = &content.link_url {
             post_text = format!("{} {}", post_text, link_url);
         }
+        let post_text = content.format_text_with_ai_note(&post_text);
         let mut payload = json!({
             "text": post_text,
         });
@@ -211,6 +212,10 @@ impl SnsClient for XClient {
             });
         }
 
+        if content.ai_generated {
+            payload["made_with_ai"] = json!(true);
+        }
+
         let res = self
             .client
             .post(tweet_url)
@@ -219,8 +224,33 @@ impl SnsClient for XClient {
             .send()
             .await?;
 
-        let status = res.status();
-        let body = res.text().await?;
+        let mut status = res.status();
+        let mut body = res.text().await?;
+
+        // 一部の環境やメディア無し投稿で made_with_ai が 400 で拒否される場合に備え、
+        // フラグを外し OAuth ヘッダを再生成して1回だけ再送する。
+        if content.ai_generated
+            && status == reqwest::StatusCode::BAD_REQUEST
+            && body.contains("made_with_ai")
+        {
+            println!(
+                "[X] Warning: made_with_ai が拒否されたため、フラグなしで再送します: {}",
+                body
+            );
+            if let Some(obj) = payload.as_object_mut() {
+                obj.remove("made_with_ai");
+            }
+            let retry_auth_header = self.generate_post_auth_header(tweet_url);
+            let retry_res = self
+                .client
+                .post(tweet_url)
+                .header(AUTHORIZATION, retry_auth_header)
+                .json(&payload)
+                .send()
+                .await?;
+            status = retry_res.status();
+            body = retry_res.text().await?;
+        }
 
         if !status.is_success() {
             return Ok(PostResult {
@@ -584,5 +614,112 @@ mod tests {
         let result = client_for(&server).post(&content).await.unwrap();
 
         assert!(result.success);
+    }
+
+    /// ai_generated が有効な場合、文末注記と made_with_ai: true の両方を送信する。
+    #[tokio::test]
+    async fn test_post_sends_ai_note_and_made_with_ai_flag() {
+        let server = MockServer::start().await;
+        let expected_text = format!("本文\n\n{}", crate::sns::models::DEFAULT_AI_GENERATED_NOTE);
+        Mock::given(method("POST"))
+            .and(path("/2/tweets"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "text": expected_text,
+                "made_with_ai": true
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "data": { "id": "tweet-ai1" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            ai_generated: true,
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+        assert_eq!(result.post_id.as_deref(), Some("tweet-ai1"));
+    }
+
+    /// ai_generated が無効な場合、made_with_ai キー自体を送信しない。
+    #[tokio::test]
+    async fn test_post_without_ai_flag_omits_made_with_ai() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/2/tweets"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "text": "通常投稿"
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "data": { "id": "tweet-noai" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "通常投稿".to_string(),
+            ai_generated: false,
+            ai_generated_note: Some("※ 付かないはず".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+    }
+
+    /// HTTP 400 で made_with_ai が拒否された場合は、フラグを外して1回だけ再送する。
+    #[tokio::test]
+    async fn test_post_retries_without_made_with_ai_on_400() {
+        let server = MockServer::start().await;
+        let expected_text = "本文\n\n※ AI生成";
+
+        Mock::given(method("POST"))
+            .and(path("/2/tweets"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "text": expected_text,
+                "made_with_ai": true
+            })))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_string(r#"{"detail":"Unexpected field: made_with_ai"}"#),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/2/tweets"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "text": expected_text
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "data": { "id": "tweet-fallback" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI生成".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+        assert_eq!(result.post_id.as_deref(), Some("tweet-fallback"));
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        assert_eq!(requests.len(), 2);
+        // 再送時も OAuth Authorization ヘッダが付いていること
+        assert!(requests[0].headers.contains_key("authorization"));
+        assert!(requests[1].headers.contains_key("authorization"));
     }
 }

@@ -215,20 +215,23 @@ impl SnsClient for BlueskyClient {
         }
 
         // 3. レコードを作成して投稿
+        // ATProto の app.bsky.feed.post に AI 生成/Bot 用の投稿単位 selfLabels 値は
+        // 標準定義されていないため (bot はアカウント単位)、文末注記で明示する。
+        let post_text = content.format_text_with_ai_note(&content.text);
         let url = format!("{}/xrpc/com.atproto.repo.createRecord", self.base_url);
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         let mut record = json!({
             "$type": "app.bsky.feed.post",
-            "text": content.text,
+            "text": post_text,
             "createdAt": now
         });
 
         // 本文中のURLとハッシュタグを facets として付与する。
         // Blueskyは本文のURL/タグを自動でリンク化しないため、これが無いと
-        // ただの文字列になる。
-        let mut facets = build_link_facets(&content.text);
-        facets.extend(build_tag_facets(&content.text));
+        // ただの文字列になる。注記を含めた最終テキストで計算する。
+        let mut facets = build_link_facets(&post_text);
+        facets.extend(build_tag_facets(&post_text));
         if !facets.is_empty() {
             record["facets"] = json!(facets);
         }
@@ -642,6 +645,88 @@ mod http_tests {
             result.post_id.as_deref(),
             Some("at://did:plc:test/app.bsky.feed.post/img")
         );
+    }
+
+    /// ai_generated が有効な場合、注記が文末に付き、既存URLと注記内ハッシュタグの facets も生成される。
+    #[tokio::test]
+    async fn test_post_appends_ai_note_and_builds_facets_from_final_text() {
+        let server = MockServer::start().await;
+        mount_session(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/xrpc/com.atproto.repo.createRecord"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "uri": "at://did:plc:test/app.bsky.feed.post/ai1"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "記事 https://example.com/post".to_string(),
+            ai_generated: true,
+            ai_generated_note: Some("※ #AI生成 ポスト".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let create_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/xrpc/com.atproto.repo.createRecord")
+            .expect("createRecord リクエストが見つからない");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&create_req.body).expect("JSONとして解釈できるはず");
+        let text = payload["record"]["text"].as_str().expect("textが必要");
+        assert_eq!(text, "記事 https://example.com/post\n\n※ #AI生成 ポスト");
+
+        let facets = payload["record"]["facets"]
+            .as_array()
+            .expect("facetsが必要");
+        assert_eq!(facets.len(), 2);
+        assert_eq!(
+            facets[0]["features"][0]["$type"],
+            "app.bsky.richtext.facet#link"
+        );
+        assert_eq!(facets[0]["features"][0]["uri"], "https://example.com/post");
+        let tag_start = facets[1]["index"]["byteStart"].as_u64().unwrap() as usize;
+        let tag_end = facets[1]["index"]["byteEnd"].as_u64().unwrap() as usize;
+        assert_eq!(&text.as_bytes()[tag_start..tag_end], "#AI生成".as_bytes());
+        assert_eq!(facets[1]["features"][0]["tag"], "AI生成");
+    }
+
+    /// ai_generated が無効な場合は注記を付与しない。
+    #[tokio::test]
+    async fn test_post_without_ai_flag_keeps_text_unchanged() {
+        let server = MockServer::start().await;
+        mount_session(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/xrpc/com.atproto.repo.createRecord"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "uri": "at://did:plc:test/app.bsky.feed.post/noai"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "通常投稿".to_string(),
+            ai_generated: false,
+            ai_generated_note: Some("※ 付かないはず".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let create_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/xrpc/com.atproto.repo.createRecord")
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&create_req.body).unwrap();
+        assert_eq!(payload["record"]["text"], "通常投稿");
     }
 
     /// テスト用の 1x1 PNG バイト列を作る。

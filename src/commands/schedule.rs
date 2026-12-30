@@ -9,9 +9,20 @@ const DEFAULT_STORE_PATH: &str = "data/scheduled_posts.json";
 const DEFAULT_UPLOADS_DIR: &str = "data/uploads";
 
 /// `schedule` サブコマンド（一覧・追加・削除・変更）を処理する。
-pub async fn run(action: ScheduleAction, config_data: &Config) -> anyhow::Result<()> {
+pub async fn run(
+    action: ScheduleAction,
+    config_data: &Config,
+    ai_generated: bool,
+) -> anyhow::Result<()> {
     std::fs::create_dir_all("data").ok();
-    run_with_paths(action, config_data, DEFAULT_STORE_PATH, DEFAULT_UPLOADS_DIR).await
+    run_with_paths(
+        action,
+        config_data,
+        DEFAULT_STORE_PATH,
+        DEFAULT_UPLOADS_DIR,
+        ai_generated,
+    )
+    .await
 }
 
 /// 保存先を指定して `schedule` サブコマンドを処理する。
@@ -23,6 +34,7 @@ async fn run_with_paths(
     config_data: &Config,
     store_path: &str,
     uploads_dir: &str,
+    ai_generated: bool,
 ) -> anyhow::Result<()> {
     let scheduled_store = scheduled::JsonScheduledPostStore::new(store_path);
 
@@ -161,6 +173,7 @@ async fn run_with_paths(
                                 vec![sns_name.clone()],
                             );
                             post.link_url = link.clone();
+                            post.ai_generated = ai_generated;
                             let created = scheduled_store.create_post(post).await?;
                             created_posts.push(created);
                         }
@@ -216,6 +229,7 @@ async fn run_with_paths(
             let mut post =
                 scheduled::ScheduledPost::new(text, scheduled_time, processed_media, target_sns);
             post.link_url = link;
+            post.ai_generated = ai_generated;
 
             let created = scheduled_store.create_post(post).await?;
             println!("Successfully scheduled post:");
@@ -241,6 +255,7 @@ async fn run_with_paths(
             sns,
             status,
             link,
+            no_ai_generated,
         } => {
             let opt_post = scheduled_store.get_post_by_id(&id).await?;
             let Some(mut post) = opt_post else {
@@ -286,6 +301,11 @@ async fn run_with_paths(
             }
             if let Some(l) = link {
                 post.link_url = Some(l);
+            }
+            if no_ai_generated {
+                post.ai_generated = false;
+            } else if ai_generated {
+                post.ai_generated = true;
             }
 
             post.updated_at = chrono::Local::now();
@@ -354,7 +374,23 @@ mod tests {
         }
 
         async fn run(&self, action: ScheduleAction, config: &Config) -> anyhow::Result<()> {
-            run_with_paths(action, config, &self.store_path, &self.uploads_dir).await
+            run_with_paths(action, config, &self.store_path, &self.uploads_dir, false).await
+        }
+
+        async fn run_with_ai(
+            &self,
+            action: ScheduleAction,
+            config: &Config,
+            ai_generated: bool,
+        ) -> anyhow::Result<()> {
+            run_with_paths(
+                action,
+                config,
+                &self.store_path,
+                &self.uploads_dir,
+                ai_generated,
+            )
+            .await
         }
 
         async fn all_posts(&self) -> Vec<scheduled::ScheduledPost> {
@@ -369,6 +405,7 @@ mod tests {
     fn config_with_sns() -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![
                 SnsConfig::Mastodon {
@@ -704,6 +741,7 @@ mod tests {
                 sns: Some("mastodon,bluesky".to_string()),
                 status: Some("投稿済み".to_string()),
                 link: Some("https://example.com/b".to_string()),
+                no_ai_generated: false,
             },
             &config_with_sns(),
         )
@@ -738,6 +776,7 @@ mod tests {
                 sns: None,
                 status: None,
                 link: None,
+                no_ai_generated: false,
             },
             &config_with_sns(),
         )
@@ -765,6 +804,7 @@ mod tests {
                 sns: None,
                 status: None,
                 link: None,
+                no_ai_generated: false,
             },
             &config_with_sns(),
         )
@@ -788,6 +828,7 @@ mod tests {
                 sns: None,
                 status: None,
                 link: None,
+                no_ai_generated: false,
             },
             &config_with_sns(),
         )
@@ -796,6 +837,111 @@ mod tests {
 
         // 日時のパースに失敗した時点で処理を打ち切るため、本文も変わらない
         assert_eq!(env.all_posts().await[0].content, "元の本文");
+    }
+
+    #[tokio::test]
+    async fn test_add_with_ai_generated_saves_flag() {
+        let env = TestEnv::new();
+
+        env.run_with_ai(
+            add_action(
+                "AI予約",
+                Some("2026-08-01T12:00:00+09:00"),
+                Some("mastodon"),
+            ),
+            &config_with_sns(),
+            true,
+        )
+        .await
+        .unwrap();
+
+        let posts = env.all_posts().await;
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].ai_generated);
+    }
+
+    #[tokio::test]
+    async fn test_add_auto_slot_with_ai_generated_saves_flag() {
+        let env = TestEnv::new();
+        let mut config = config_with_sns();
+        config.default_allowed_timings = Some(vec![("*".to_string(), vec!["09:00".to_string()])]);
+
+        env.run_with_ai(
+            ScheduleAction::Add {
+                text: "AI自動枠".to_string(),
+                at: None,
+                auto_slot: true,
+                sns: Some("mstdn-main".to_string()),
+                media: None,
+                link: None,
+            },
+            &config,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let posts = env.all_posts().await;
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].ai_generated);
+    }
+
+    #[tokio::test]
+    async fn test_update_toggles_and_preserves_ai_generated() {
+        let env = TestEnv::new();
+        let id = seed(&env, "切替対象", "予約済み").await;
+
+        // 有効化
+        env.run_with_ai(
+            ScheduleAction::Update {
+                id: id.clone(),
+                text: None,
+                at: None,
+                sns: None,
+                status: None,
+                link: None,
+                no_ai_generated: false,
+            },
+            &config_with_sns(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(env.all_posts().await[0].ai_generated);
+
+        // 未指定時は維持
+        env.run(
+            ScheduleAction::Update {
+                id: id.clone(),
+                text: Some("本文更新".to_string()),
+                at: None,
+                sns: None,
+                status: None,
+                link: None,
+                no_ai_generated: false,
+            },
+            &config_with_sns(),
+        )
+        .await
+        .unwrap();
+        assert!(env.all_posts().await[0].ai_generated);
+
+        // 解除
+        env.run(
+            ScheduleAction::Update {
+                id: id.clone(),
+                text: None,
+                at: None,
+                sns: None,
+                status: None,
+                link: None,
+                no_ai_generated: true,
+            },
+            &config_with_sns(),
+        )
+        .await
+        .unwrap();
+        assert!(!env.all_posts().await[0].ai_generated);
     }
 
     /// 予約を1件用意し、そのIDを返す。

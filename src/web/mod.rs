@@ -172,11 +172,14 @@ pub async fn start_server(config: Config, config_path: String, port: u16) -> any
     let sns_clients = crate::sns::build_clients_from_config(&config);
 
     // 予約投稿のバックグラウンド実行ループを起動 (30秒間隔)
-    let executor = Arc::new(ScheduledPostExecutor::new(
-        store.clone(),
-        sns_clients,
-        false, // dry_run
-    ));
+    let executor = Arc::new(
+        ScheduledPostExecutor::new(
+            store.clone(),
+            sns_clients,
+            false, // dry_run
+        )
+        .with_ai_generated_note(config.ai_generated_note.clone()),
+    );
 
     let executor_clone = executor.clone();
     tokio::spawn(async move {
@@ -529,6 +532,7 @@ mod tests {
 
         let mut config = Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![],
             templates: HashMap::new(),

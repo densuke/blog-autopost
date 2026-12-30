@@ -19,6 +19,9 @@ pub struct ScheduledPost {
     /// 添付メディアをセンシティブコンテンツとして扱うか（現状 Misskey のみ対応）
     #[serde(default)]
     pub sensitive: bool,
+    /// AI生成によるポストであることを明示するか
+    #[serde(default)]
+    pub ai_generated: bool,
     /// "予約済み" (pending), "投稿済み" (posted), "失敗" (failed)。
     /// Python 版が残した "実行済み" / "投稿完了" / "スキップ" も読み込める。
     /// 比較する際は `compat::normalize_status` 系を経由すること（Agy #366）。
@@ -47,6 +50,7 @@ impl ScheduledPost {
             target_sns,
             link_url: None,
             sensitive: false,
+            ai_generated: false,
             status: "予約済み".to_string(),
             error_message: None,
             created_at: now,
@@ -109,6 +113,29 @@ mod tests {
         );
         // 旧データに無いフィールドは既定値で埋まる
         assert!(!post.sensitive);
+        assert!(!post.ai_generated);
+    }
+
+    #[test]
+    fn 現行形式の旧レコードにはai_generatedが無いがfalseで読める() {
+        let post: ScheduledPost =
+            serde_json::from_str(CURRENT_RUST_RECORD).expect("現行形式が読めるはず");
+        assert!(!post.ai_generated);
+    }
+
+    #[test]
+    fn ai_generatedフラグをラウンドトリップできる() {
+        let mut post = ScheduledPost::new(
+            "AI生成投稿".to_string(),
+            Local::now(),
+            vec![],
+            vec!["mastodon".to_string()],
+        );
+        post.ai_generated = true;
+
+        let json = serde_json::to_string(&post).expect("JSON化できるはず");
+        let restored: ScheduledPost = serde_json::from_str(&json).expect("復元できるはず");
+        assert!(restored.ai_generated);
     }
 
     #[test]

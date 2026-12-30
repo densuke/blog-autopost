@@ -173,6 +173,7 @@ mod tests {
     fn config_with(secret_key: Option<&str>, mcp: Option<McpConfig>) -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![],
             templates: std::collections::HashMap::new(),
