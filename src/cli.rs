@@ -192,7 +192,7 @@ pub enum ScheduleAction {
     },
     /// 予約投稿を削除する
     Delete {
-        /// 削除する予約投稿 of ID
+        /// 削除する予約投稿のID
         id: String,
     },
     /// 予約投稿を変更する

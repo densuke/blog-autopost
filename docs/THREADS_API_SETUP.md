@@ -62,7 +62,7 @@ sns:
 ## 7. 動作確認
 
 ```bash
-blog-autopost --list-sns
+blog-autopost-rs --list-sns
 ```
 
 Threads が投稿先に出ることを確認してから、テスト投稿を1本出します。

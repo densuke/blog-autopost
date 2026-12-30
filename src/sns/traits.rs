@@ -24,4 +24,12 @@ pub trait SnsClient {
     fn url_char_weight(&self, url: &str) -> usize {
         url.chars().count()
     }
+
+    /// リンクURLを本文ではなく別フィールド（リンクカード等）として送信するか。
+    ///
+    /// `true` の SNS（Bluesky / Facebook / Threads）は本文の文字数計算に
+    /// 明示指定されたリンク長を加算しない。
+    fn embeds_link_separately(&self) -> bool {
+        false
+    }
 }

@@ -180,6 +180,7 @@ mod tests {
             default_allowed_timings: None,
             allowed_timings_tolerance_minutes: None,
             allowed_timings: None,
+            scheduled_posts: None,
             web_auth: Some(WebAuthConfig {
                 username: "admin".to_string(),
                 password: "hashed".to_string(),

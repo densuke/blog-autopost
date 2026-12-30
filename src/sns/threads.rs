@@ -299,6 +299,10 @@ impl SnsClient for ThreadsClient {
     fn max_characters(&self) -> usize {
         500
     }
+
+    fn embeds_link_separately(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

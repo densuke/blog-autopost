@@ -1,5 +1,7 @@
 # Tumblr API 設定ガイド
 
+> **注意（履歴文書）**: 本書は旧 Python 版向けの設定手順です。現行 Rust 版（`main`）では Tumblr は移植対象外・未対応です（旧 Python 版はタグ `python-final` に凍結されています）。
+
 このドキュメントでは、Blog AutoPostツールでTumblrに投稿するために必要なAPI認証情報の取得方法を説明します。
 
 ## 前提条件

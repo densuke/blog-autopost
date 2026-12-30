@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## プロジェクト概要
 
-Blog AutoPost は、ブログのRSS/Atomフィードを監視し、新しい記事が投稿された際に各種SNS（X、Bluesky、Misskey、Mastodon）へ自動投稿するツールです。CLIに加えてWeb UIも備えており、手動投稿と予約投稿を管理できます。
+Blog AutoPost は、ブログのRSS/Atomフィードを監視し、新しい記事が投稿された際に各種SNS（X、Bluesky、Misskey、Mastodon、Facebookページ、Threads）へ自動投稿するツールです。CLIに加えてWeb UIも備えており、手動投稿と予約投稿を管理できます。
 
 実装言語は Rust (edition 2024)、クレート名は `blog-autopost-rs` です。旧Python実装はタグ `python-final` に凍結されており、`main` はRust版のみを対象とします。
 
@@ -89,8 +89,9 @@ just dist       # 配布用tar.gz作成（バイナリ + static/ + 設定テン�
 ### エントリポイント
 - `src/main.rs` - 起動処理
 - `src/cli.rs` - clap によるCLI定義（サブコマンド: `run` / `check` / `post` / `touch` / `serve` / `schedule` / `mcp`）
-- `src/commands.rs`, `src/commands/` - 各サブコマンドの実処理
+- `src/commands.rs`, `src/commands/` - 各サブコマンドの実処理（MCP クライアント登録の `mcp_setup.rs` を含む）
 - `src/runner.rs` - フィードチェックから投稿までの一連の流れ
+- `src/version_check.rs` - 最新リリースの更新確認
 
 ### コアモジュール
 **`src/article/`** - 記事の取得と永続化
@@ -100,13 +101,14 @@ just dist       # 配布用tar.gz作成（バイナリ + static/ + 設定テン�
 - `traits.rs` - `ArticleStore` トレイト
 
 **`src/sns/`** - SNS投稿
-- `traits.rs` - `SnsClient` トレイト（`post()`, `max_characters()`, `url_char_weight()`）
-- `x.rs` / `bluesky.rs` / `misskey.rs` / `mastodon.rs` - 各SNSの実装
+- `traits.rs` - `SnsClient` トレイト（`post()`, `max_characters()`, `url_char_weight()`, `embeds_link_separately()`）
+- `x.rs` / `bluesky.rs` / `misskey.rs` / `mastodon.rs` / `facebook.rs` / `threads.rs` - 各SNSの実装
 
 **`src/scheduled/`** - 予約投稿
 - `models.rs` - `ScheduledPost`
-- `store.rs` - `JsonScheduledPostStore`（Mutexとファイルロックによる排他制御）
+- `store.rs` - `JsonScheduledPostStore`（Mutexとロック専用ファイル＋原子的書き込みによる排他制御）
 - `executor.rs` - 予約投稿の実行
+- `compat.rs` - 日時パース・ステータス正規化などの互換処理
 
 **`src/text/`** - 投稿テキストの生成
 - `optimizer.rs` - SNSごとの文字数制限に合わせた最適化
@@ -114,9 +116,13 @@ just dist       # 配布用tar.gz作成（バイナリ + static/ + 設定テン�
 
 **`src/timing.rs`** - 投稿タイミングの算出（複数タイミング設定に対応）
 
-**`src/web/`** - Web UI
+**`src/web/`** - Web UI と API / MCP サーバ
 - `mod.rs` / `routes.rs` - axum によるHTTPサーバとAPI
-- UI本体はリポジトリルートの `static/index.html` と `static/login.html`（CSS/JSインライン）
+- `session.rs` / `session_store.rs` - セッション管理と `data/sessions.json` への原子的永続化（Unix 権限 600）
+- `ratelimit.rs` - ログイン試行のレート制限
+- `media.rs` - 添付メディアのパス・形式・サイズ検証
+- `mcp/` - MCP サーバ（Streamable HTTP と旧 HTTP+SSE、`protocol.rs` / `tools.rs` / `auth.rs`）
+- UI本体はリポジトリルートの `static/index.html`, `static/login.html`, `static/theme.css`, `static/theme.js`
   - 配信経路は `src/web/mod.rs` の `fallback_service(ServeDir::new("static").append_index_html_on_directories(true))`
   - ログイン画面は `src/web/routes.rs` が `static/login.html` を直接読み込む
   - `static/` は `just dist` の配布物にも含まれる
@@ -126,7 +132,8 @@ just dist       # 配布用tar.gz作成（バイナリ + static/ + 設定テン�
 
 ### データ管理
 - 記事データ: 既定 `data/articles.json` - 既投稿記事の追跡用
-- 予約投稿: JSONファイルへ永続化
+- 予約投稿: `data/scheduled_posts.json` - JSONファイルへ永続化
+- ログインセッション: `data/sessions.json` - セッションの永続化（Unix 権限 600）
 - 設定: `config.yml` - SNS認証情報とフィード設定
 
 ## 重要な設計パターン
@@ -138,7 +145,7 @@ Python版のプラグイン動的読み込みは廃止され、`SnsClient` ト�
 `ArticleStore` が前回実行時の記事リストと最新記事を比較し、新着記事のみを抽出します。初回実行時はすべての記事が検出されるため、`--dry-run` での事前確認を推奨します。
 
 ### 文字数制限の扱い
-X と Mastodon はURLを実長に関わらず23文字として数えるため、`url_char_weight()` を override して吸収しています。
+X と Mastodon はURLを実長に関わらず23文字として数えるため、`url_char_weight()` を override して吸収しています。また、Bluesky / Facebook / Threads は `link` を本文と別枠で添付できるため、`embeds_link_separately()` が `true` を返し、事前文字数検査でも別枠として扱います。
 
 ### エラーハンドリング
 各SNSへの投稿エラーは個別にキャッチされ、他のSNSへの投稿継続を保証します。エラー型は anyhow を使用します。

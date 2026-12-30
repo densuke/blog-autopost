@@ -10,6 +10,7 @@ pub struct ScheduledPostExecutor {
     store: Arc<JsonScheduledPostStore>,
     sns_clients: Vec<Arc<dyn SnsClient + Send + Sync>>,
     dry_run: bool,
+    retention_hours: f64,
     ai_generated_note: Option<String>,
 }
 
@@ -23,8 +24,21 @@ impl ScheduledPostExecutor {
             store,
             sns_clients,
             dry_run,
+            retention_hours: 24.0,
             ai_generated_note: None,
         }
+    }
+
+    /// 完了済み予約の保持期間（時間）を設定する。
+    ///
+    /// 非有限値や 0 以下の値が渡された場合は既定の 24.0 時間へ戻す。
+    pub fn with_retention_hours(mut self, hours: f64) -> Self {
+        self.retention_hours = if hours.is_finite() && hours > 0.0 {
+            hours
+        } else {
+            24.0
+        };
+        self
     }
 
     /// AI生成ポストに付与するカスタム注記テキストを設定する。
@@ -136,10 +150,11 @@ impl ScheduledPostExecutor {
             self.store.update_post(&post_id, post).await?;
         }
 
-        // クリーンアップ：24時間以上経過した完了投稿を削除
+        // クリーンアップ：設定された保持期間以上経過した完了投稿を削除
         // "投稿済み" だけを見ると、Python 版が残した "投稿完了" / "実行済み" / "スキップ" の
         // レコードが永久に掃除されずに残り続ける。終端ステータスをまとめて対象にする（Agy #366）
-        let cleanup_cutoff = now - chrono::Duration::hours(24);
+        let retention_secs = (self.retention_hours * 3600.0).round() as i64;
+        let cleanup_cutoff = now - chrono::Duration::seconds(retention_secs);
         match self
             .store
             .delete_posts_older_than(cleanup_cutoff, Some(compat::terminal_statuses()))
@@ -614,5 +629,31 @@ mod tests {
             "終端ステータスの4件が掃除されていない: {:?}",
             remaining.iter().map(|p| &p.status).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn カスタム保持期間で古い完了レコードを削除できる() {
+        let (store, _tmp) = temp_store();
+        let old = Local::now() - Duration::hours(3);
+
+        let mut post = ScheduledPost::new(
+            "3時間前に完了".to_string(),
+            old,
+            vec![],
+            vec!["mock-main".to_string()],
+        );
+        post.status = "投稿済み".to_string();
+        post.updated_at = old;
+        store.create_post(post).await.unwrap();
+
+        let clients: Vec<Arc<dyn SnsClient + Send + Sync>> =
+            vec![Arc::new(MockSnsClient::success("mock-main"))];
+        ScheduledPostExecutor::new(store.clone(), clients, false)
+            .with_retention_hours(1.0)
+            .execute_pending_posts()
+            .await
+            .unwrap();
+
+        assert!(store.get_all_posts().await.unwrap().is_empty());
     }
 }

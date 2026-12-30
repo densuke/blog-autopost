@@ -81,7 +81,7 @@ dist: build-x86
     cp target/x86_64-unknown-linux-musl/release/blog-autopost-rs "$stage/"
     cp -r static "$stage/"
     cp config.yml.template "$stage/"
-    [ -f README_RS.md ] && cp README_RS.md "$stage/"
+    [ -f README.md ] && cp README.md "$stage/"
     ts=$(date +%Y%m%d%H%M%S)
     out="target/dist/blog-autopost-rs-x86_64-linux-musl-${ts}.tar.gz"
     tar -czf "$out" -C target/dist blog-autopost-rs
@@ -102,6 +102,7 @@ help:
     @echo "  just post-text 'テキスト内容'       # テキストの直接投稿"
     @echo "  just list-sns                      # SNS設定一覧表示"
     @echo "  just list-feeds                    # 登録フィード一覧表示"
+    @echo "  just run-web                       # Web UI / API / MCP サーバを起動"
     @echo ""
     @echo "オプション付きコマンド例:"
     @echo "  just blog-check --sns bluesky      # Blueskyのみに投稿"

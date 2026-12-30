@@ -40,9 +40,21 @@ impl DefaultFeedFetcher {
                 .map(|l| l.href)
                 .unwrap_or_default();
 
+            // feed-rs 3.1 以降は日時型に jiff::zoned::ZonedDateTime を使うため、
+            // jiff を直接依存に追加せずメソッド経由で chrono::DateTime<Utc> へ変換する。
             let published_parsed = entry
                 .published
                 .or(entry.updated)
+                .and_then(|dt| {
+                    let ts = dt.timestamp();
+                    let mut secs = ts.as_second();
+                    let mut nanos = ts.subsec_nanosecond();
+                    if nanos < 0 {
+                        secs -= 1;
+                        nanos += 1_000_000_000;
+                    }
+                    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos as u32)
+                })
                 .unwrap_or_else(chrono::Utc::now);
 
             // 概要欄(summary / content / media:description)からハッシュタグを抽出する。
@@ -290,6 +302,61 @@ mod tests {
         assert_eq!(
             articles[0].published_parsed,
             Utc.with_ymd_and_hms(2024, 1, 3, 10, 0, 0).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_parse_feed_atom_with_tz_offset_to_utc() {
+        let feed_xml = r#"
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+                <title>Test Atom Feed</title>
+                <link href="http://example.com/"/>
+                <updated>2024-01-03T19:00:00+09:00</updated>
+                <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+                <entry>
+                    <title>Atom TZ Article</title>
+                    <link href="http://example.com/atom-tz"/>
+                    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6b</id>
+                    <published>2024-01-03T19:00:00+09:00</published>
+                    <summary>TZ offset test.</summary>
+                </entry>
+            </feed>
+        "#;
+
+        let articles = DefaultFeedFetcher::parse_feed(feed_xml.as_bytes(), "atom_tz").unwrap();
+
+        assert_eq!(articles.len(), 1);
+        assert_eq!(
+            articles[0].published_parsed,
+            Utc.with_ymd_and_hms(2024, 1, 3, 10, 0, 0).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_parse_feed_rss_with_tz_offset_to_utc() {
+        let feed_xml = r#"
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0">
+                <channel>
+                    <title>Test RSS TZ Feed</title>
+                    <link>http://example.com/</link>
+                    <description>TZ test</description>
+                    <item>
+                        <title>RSS TZ Article</title>
+                        <link>http://example.com/rss-tz</link>
+                        <pubDate>Mon, 01 Jan 2024 21:00:00 +0900</pubDate>
+                    </item>
+                </channel>
+            </rss>
+        "#;
+
+        let articles = DefaultFeedFetcher::parse_feed(feed_xml.as_bytes(), "rss_tz").unwrap();
+
+        assert_eq!(articles.len(), 1);
+        assert_eq!(
+            articles[0].published_parsed,
+            Utc.with_ymd_and_hms(2024, 1, 1, 12, 0, 0).unwrap()
         );
     }
 

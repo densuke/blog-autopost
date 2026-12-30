@@ -11,11 +11,6 @@ use std::sync::Arc;
 use super::AppState;
 use crate::config::SnsConfig;
 use crate::sns::models::{PostContent, PostResult};
-use crate::sns::traits::SnsClient;
-use crate::sns::{
-    bluesky::BlueskyClient, facebook::FacebookClient, mastodon::MastodonClient,
-    misskey::MisskeyClient, x::XClient,
-};
 
 /// Web UI へ返す SNS アカウント1件分の情報。
 ///
@@ -237,7 +232,11 @@ pub async fn manual_post(
             });
         }
 
-        let finder = SlotFinder::new(&state.timing_manager, &state.store, 5);
+        let finder = SlotFinder::new(
+            &state.timing_manager,
+            &state.store,
+            state.config.effective_tolerance_minutes(),
+        );
         let mut results = Vec::new();
         let mut all_success = true;
 
@@ -362,7 +361,11 @@ pub(crate) async fn collect_next_slots(
 ) -> anyhow::Result<Vec<(String, Option<chrono::DateTime<chrono::Local>>)>> {
     use crate::timing::SlotFinder;
 
-    let finder = SlotFinder::new(&state.timing_manager, &state.store, 5);
+    let finder = SlotFinder::new(
+        &state.timing_manager,
+        &state.store,
+        state.config.effective_tolerance_minutes(),
+    );
     let mut slots = Vec::new();
 
     for sns_conf in &state.config.sns {
@@ -565,6 +568,15 @@ pub async fn upload_media(
             }));
         }
 
+        // Content-Type ヘッダはクライアントが偽装できるため、中身をマジックバイトで検証する。
+        if !crate::web::media::is_supported_media(&bytes) {
+            return Ok(Json(UploadResponse {
+                success: false,
+                paths: Vec::new(),
+                error: Some("ファイルの中身が対応している画像/動画形式ではありません".to_string()),
+            }));
+        }
+
         let save_path = upload_dir.join(crate::web::media::unique_file_name(&file_name));
 
         if let Err(e) = std::fs::write(&save_path, &bytes) {
@@ -667,91 +679,8 @@ pub async fn post_now_schedule(
         return Err(StatusCode::NOT_FOUND);
     };
 
-    let mut sns_clients: Vec<Box<dyn SnsClient + Send + Sync>> = Vec::new();
-    for sns_conf in &state.config.sns {
-        let name = match sns_conf {
-            SnsConfig::Mastodon { name, .. } => name,
-            SnsConfig::Misskey { name, .. } => name,
-            SnsConfig::Bluesky { name, .. } => name,
-            SnsConfig::Facebook { name, .. } => name,
-            SnsConfig::X { name, .. } => name,
-            _ => continue,
-        };
-
-        if post.target_sns.contains(name) {
-            match sns_conf {
-                SnsConfig::Mastodon {
-                    instance_url,
-                    access_token,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) = MastodonClient::new(
-                        instance_url.clone(),
-                        access_token.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Misskey {
-                    instance_url,
-                    access_token,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) =
-                        MisskeyClient::new(instance_url.clone(), access_token.clone(), name.clone())
-                    {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Bluesky {
-                    identifier,
-                    password,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) =
-                        BlueskyClient::new(identifier.clone(), password.clone(), name.clone())
-                    {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Facebook {
-                    page_id,
-                    page_access_token,
-                    name,
-                } => {
-                    if let Ok(client) = FacebookClient::new(
-                        page_id.clone(),
-                        page_access_token.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::X {
-                    consumer_key,
-                    consumer_secret,
-                    access_token,
-                    access_token_secret,
-                    name,
-                } => {
-                    if let Ok(client) = XClient::new(
-                        consumer_key.clone(),
-                        consumer_secret.clone(),
-                        access_token.clone(),
-                        access_token_secret.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let (sns_clients, _unsupported) =
+        crate::sns::build_selected_clients(&state.config, Some(&post.target_sns));
 
     let mut image_url = None;
     let mut media_paths = Vec::new();
@@ -782,6 +711,39 @@ pub async fn post_now_schedule(
 
     let mut results = Vec::new();
     let mut failed_sns = Vec::new();
+
+    if post.target_sns.is_empty() {
+        let err = "No target SNS specified".to_string();
+        failed_sns.push(("target".to_string(), err.clone()));
+        results.push(PostResult {
+            success: false,
+            post_id: None,
+            error_message: Some(err),
+        });
+    } else {
+        // 指定されたのにクライアントを構築できなかったターゲット（未設定・未対応・初期化失敗）を
+        // サイレントに成功扱いせず失敗として記録する。
+        for target in &post.target_sns {
+            let trimmed = target.trim();
+            let resolved_name = resolve_sns_name(&state.config.sns, trimmed);
+            let matched = sns_clients.iter().any(|c| {
+                resolved_name
+                    .as_deref()
+                    .is_some_and(|n| c.account_name().eq_ignore_ascii_case(n))
+                    || c.account_name().eq_ignore_ascii_case(trimmed)
+                    || c.name().eq_ignore_ascii_case(trimmed)
+            });
+            if !matched {
+                let err = format!("SnsClient not found or unsupported for target: {}", target);
+                failed_sns.push((target.clone(), err.clone()));
+                results.push(PostResult {
+                    success: false,
+                    post_id: None,
+                    error_message: Some(err),
+                });
+            }
+        }
+    }
 
     for client in sns_clients {
         let target_name = client.account_name().to_string();
@@ -892,7 +854,7 @@ pub async fn login_submit(
             if let Ok(ok) = bcrypt::verify(&payload.password, &auth.password) {
                 verified = ok;
             }
-        } else if payload.password == auth.password {
+        } else if crate::web::session::constant_time_eq(&payload.password, &auth.password) {
             verified = true;
             needs_hash_migration = true;
         }
@@ -905,24 +867,39 @@ pub async fn login_submit(
 
     state.login_rate_limiter.record_success(&rate_key).await;
 
-    if needs_hash_migration
-        && let Ok(hashed) = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
-    {
-        println!(
-            "Plaintext password detected in configuration. Automatically migrating to bcrypt hash."
-        );
-        let config_path = state.config_path.clone();
-        let mut updated_config = state.config.clone();
-        if let Some(ref mut c_auth) = updated_config.web_auth {
-            c_auth.password = hashed;
-        }
-        match serde_yaml::to_string(&updated_config) {
-            Ok(yaml) => {
-                if let Err(e) = std::fs::write(&config_path, yaml) {
-                    println!("Failed to write updated config: {:?}", e);
-                }
+    if needs_hash_migration {
+        // 既にディスク上へ移行済みなら再書き込みしない（二重移行防止）。
+        let already_migrated = std::fs::read_to_string(&state.config_path)
+            .ok()
+            .and_then(|raw| crate::config::parse_config(&raw).ok())
+            .and_then(|cfg| cfg.web_auth)
+            .is_some_and(|disk_auth| {
+                disk_auth.password.starts_with("$2b$")
+                    || disk_auth.password.starts_with("$2a$")
+                    || disk_auth.password.starts_with("$2y$")
+            });
+        if !already_migrated
+            && let Ok(hashed) = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
+        {
+            println!(
+                "Plaintext password detected in configuration. Automatically migrating to bcrypt hash."
+            );
+            let config_path = state.config_path.clone();
+            let mut updated_config = state.config.clone();
+            if let Some(ref mut c_auth) = updated_config.web_auth {
+                c_auth.password = hashed;
             }
-            Err(e) => println!("Failed to serialize config to YAML: {:?}", e),
+            match serde_yaml::to_string(&updated_config) {
+                Ok(yaml) => {
+                    if let Err(e) = crate::web::session_store::write_private_atomic(
+                        std::path::Path::new(&config_path),
+                        yaml.as_bytes(),
+                    ) {
+                        println!("Failed to write updated config: {:?}", e);
+                    }
+                }
+                Err(e) => println!("Failed to serialize config to YAML: {:?}", e),
+            }
         }
     }
 
@@ -1732,6 +1709,20 @@ mod tests {
             written
         );
         assert!(!written.contains("plaintext"), "平文が残ってはいけない");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&app.state.config_path)
+                .expect("メタデータを取得できる")
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "移行後の config.yml は 0600 であるべき"
+            );
+        }
     }
 
     // --- POST /logout ---
@@ -2702,6 +2693,64 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
+    /// 存在しないターゲット宛ての予約を即時投稿すると、サイレント成功にせず失敗にする。
+    #[tokio::test]
+    async fn test_post_now_schedule_missing_target_fails() {
+        let app = app_with_auth();
+        let post = ScheduledPost::new(
+            "未設定ターゲット".to_string(),
+            chrono::Local::now() + chrono::Duration::hours(1),
+            vec![],
+            vec!["no-such-sns".to_string()],
+        );
+        let id = app.state.store.create_post(post).await.unwrap().id;
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/schedules/{}/post-now", id))
+            .header("X-Api-Key", SECRET)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["results"][0]["success"], false);
+
+        let updated = app.state.store.get_post_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(updated.status, "失敗");
+        assert!(updated.error_message.is_some());
+    }
+
+    /// ターゲットが空の予約を即時投稿すると失敗にする。
+    #[tokio::test]
+    async fn test_post_now_schedule_empty_targets_fails() {
+        let app = app_with_auth();
+        let post = ScheduledPost::new(
+            "ターゲット空".to_string(),
+            chrono::Local::now() + chrono::Duration::hours(1),
+            vec![],
+            vec![],
+        );
+        let id = app.state.store.create_post(post).await.unwrap().id;
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/schedules/{}/post-now", id))
+            .header("X-Api-Key", SECRET)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], false);
+
+        let updated = app.state.store.get_post_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(updated.status, "失敗");
+    }
+
     // --- POST /api/schedules/{id}/requeue ---（Agy #412）
 
     /// 失敗した予約を再キューすると、`予約済み` に戻り未来の時刻へ再設定される。
@@ -2836,6 +2885,78 @@ mod tests {
             "実際の値: {}",
             err
         );
+    }
+
+    /// Content-Type を画像と偽っても中身が画像/動画でなければ拒否する。
+    #[tokio::test]
+    async fn test_upload_rejects_spoofed_content_type() {
+        let app = app_with_auth();
+
+        let boundary = "X-BOUNDARY";
+        let body = format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fake.png\"\r\nContent-Type: image/png\r\n\r\nnot actually a png\r\n--{b}--\r\n",
+            b = boundary
+        );
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header("X-Api-Key", SECRET)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = json_body(response).await;
+        assert_eq!(json["success"], false);
+        let err = json["error"].as_str().expect("エラーメッセージが必要");
+        assert!(err.contains("中身"), "実際の値: {}", err);
+    }
+
+    /// 正当な PNG バイト列であれば受理されアップロード領域に保存される。
+    #[tokio::test]
+    async fn test_upload_accepts_valid_png() {
+        let app = app_with_auth();
+
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let boundary = "X-BOUNDARY";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ok.png\"\r\nContent-Type: image/png\r\n\r\n",
+                b = boundary
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png_bytes);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n", b = boundary).as_bytes());
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header("X-Api-Key", SECRET)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = json_body(response).await;
+        assert_eq!(json["success"], true);
+        let saved = json["paths"][0].as_str().unwrap();
+        assert!(std::path::Path::new(saved).exists());
     }
 
     /// static/login.html が存在すればHTMLを返す。

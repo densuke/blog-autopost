@@ -431,11 +431,27 @@
             logArea.scrollTop = logArea.scrollHeight;
         }
 
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // Python 版の旧語彙（投稿完了 / 実行済み）も含めて投稿済みと判定する
+        function isPostedStatus(status) {
+            return ['投稿済み', '投稿完了', '実行済み'].includes(status);
+        }
+
         function showToast(message, type = "alert-info") {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
             toast.className = `alert ${type} text-white font-semibold`;
-            toast.innerHTML = `<span>${message}</span>`;
+            const span = document.createElement('span');
+            span.textContent = message;
+            toast.appendChild(span);
             
             container.appendChild(toast);
             
@@ -545,9 +561,15 @@
                     (media.status === 'error' ? 'border-red-500' : 'border-slate-800 hover:border-slate-700');
 
                 if (media.type.startsWith('image/')) {
-                    div.innerHTML = `<img src="${media.localUrl}" class="object-cover w-full h-full" />`;
+                    const img = document.createElement('img');
+                    img.src = media.localUrl;
+                    img.className = 'object-cover w-full h-full';
+                    div.appendChild(img);
                 } else {
-                    div.innerHTML = `<div class="text-xs text-slate-400 font-bold text-center p-1 truncate max-w-full">${media.name}</div>`;
+                    const label = document.createElement('div');
+                    label.className = 'text-xs text-slate-400 font-bold text-center p-1 truncate max-w-full';
+                    label.textContent = media.name;
+                    div.appendChild(label);
                 }
 
                 if (media.status === 'uploading') {
@@ -719,6 +741,10 @@
                     // フォームをクリア
                     document.getElementById('post-text').value = '';
                     if (document.getElementById('link-url')) document.getElementById('link-url').value = '';
+                    const sensitiveFlag = document.getElementById('sensitive-flag');
+                    if (sensitiveFlag) sensitiveFlag.checked = false;
+                    const aiGeneratedFlag = document.getElementById('ai-generated-flag');
+                    if (aiGeneratedFlag) aiGeneratedFlag.checked = false;
                     attachedMedia.forEach(m => {
                         if (m.localUrl) URL.revokeObjectURL(m.localUrl);
                     });
@@ -770,84 +796,130 @@
                 schedulesData.forEach(post => {
                     const tr = document.createElement('tr');
                     tr.className = 'border-b border-slate-800/50 hover:bg-slate-800/20';
-                    
+
+                    // 選択チェックボックス
+                    const checkTd = document.createElement('td');
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'checkbox';
+                    checkbox.className = 'checkbox checkbox-xs row-select';
+                    checkbox.dataset.id = post.id;
+                    checkbox.setAttribute('aria-label', '選択');
+                    checkbox.addEventListener('change', updateBulkButtons);
+                    checkTd.appendChild(checkbox);
+                    tr.appendChild(checkTd);
+
                     // 日時の整形
                     const dt = new Date(post.scheduled_at);
                     const dtStr = dt.toLocaleString('ja-JP', {
                         year: 'numeric', month: '2-digit', day: '2-digit',
                         hour: '2-digit', minute: '2-digit'
                     });
-                    
-                    // SNSバッジ
-                    const snsBadges = post.target_sns.map(sns => 
-                        `<span class="badge badge-outline badge-secondary text-xs mr-1">${sns}</span>`
-                    ).join('');
-                    
+                    const timeTd = document.createElement('td');
+                    timeTd.className = 'font-medium text-slate-300 text-sm whitespace-nowrap';
+                    timeTd.textContent = dtStr;
+                    tr.appendChild(timeTd);
+
+                    // SNSバッジ（textContent で XSS を防ぐ）
+                    const snsTd = document.createElement('td');
+                    const snsWrap = document.createElement('div');
+                    snsWrap.className = 'flex flex-wrap gap-1';
+                    (Array.isArray(post.target_sns) ? post.target_sns : []).forEach(sns => {
+                        const badge = document.createElement('span');
+                        badge.className = 'badge badge-outline badge-secondary text-xs mr-1';
+                        badge.textContent = sns;
+                        snsWrap.appendChild(badge);
+                    });
+                    snsTd.appendChild(snsWrap);
+                    tr.appendChild(snsTd);
+
+                    // 本文プレビュー（textContent / title プロパティで XSS を防ぐ）
+                    const contentPreview = post.content.length > 50
+                        ? post.content.slice(0, 50) + '...'
+                        : post.content;
+                    const contentTd = document.createElement('td');
+                    contentTd.className = 'max-w-[200px] truncate text-slate-300 text-sm';
+                    contentTd.title = post.content;
+                    contentTd.textContent = contentPreview;
+                    tr.appendChild(contentTd);
+
                     // ステータスバッジ（summarizeError は下部で定義）
+                    const statusTd = document.createElement('td');
+                    const badge = document.createElement('span');
                     let statusClass = 'badge-info';
                     let statusIcon = '';
-                    let statusTitle = '';
-                    if (post.status === '投稿済み') {
+                    if (isPostedStatus(post.status)) {
                         statusClass = 'badge-success';
                     } else if (post.status === '失敗') {
                         statusClass = 'badge-error';
                         statusIcon = '⚠️ ';
                         // エラー本文にHTMLページが丸ごと入ることがある（例: mastodon.social の 5xx が
                         // エラーページを返す）。そのままではツールチップが読めないため要約する（Agy #412）
-                        statusTitle = post.error_message
-                            ? `title="${summarizeError(post.error_message).replace(/"/g, '&quot;')}"`
-                            : 'title="送信に失敗しました"';
+                        badge.title = post.error_message
+                            ? summarizeError(post.error_message)
+                            : '送信に失敗しました';
                     }
-                    
-                    const statusBadge = `<span class="badge ${statusClass} badge-sm font-semibold" ${statusTitle} style="cursor: ${post.status === '失敗' ? 'help' : 'default'}">${statusIcon}${post.status}</span>${post.ai_generated ? '<span class="badge badge-info badge-outline badge-xs ml-1" title="AI生成ポストとして明示">AI</span>' : ''}`;
-                    
-                    // 本文プレビュー
-                    const contentPreview = post.content.length > 50 
-                        ? post.content.slice(0, 50) + '...' 
-                        : post.content;
-                    
-                    // アクションボタン
-                    const canPostNow = post.status !== '投稿済み';
-                    const postNowBtn = canPostNow ? `
-                        <button class="btn btn-xs btn-circle btn-ghost text-emerald-400 hover:bg-emerald-500/20" onclick="postNow('${post.id}')" title="Post Now">
-                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                            </svg>
-                        </button>
-                    ` : '';
+                    badge.className = `badge ${statusClass} badge-sm font-semibold`;
+                    badge.style.cursor = post.status === '失敗' ? 'help' : 'default';
+                    badge.textContent = `${statusIcon}${post.status}`;
+                    statusTd.appendChild(badge);
+                    if (post.ai_generated) {
+                        const aiBadge = document.createElement('span');
+                        aiBadge.className = 'badge badge-info badge-outline badge-xs ml-1';
+                        aiBadge.title = 'AI生成ポストとして明示';
+                        aiBadge.textContent = 'AI';
+                        statusTd.appendChild(aiBadge);
+                    }
+                    tr.appendChild(statusTd);
+
+                    // アクションボタン（失敗行はボタンが4個になり列幅を超えるため折り返す）
+                    const actionsTd = document.createElement('td');
+                    const actionsWrap = document.createElement('div');
+                    actionsWrap.className = 'flex flex-wrap justify-end gap-1';
+
+                    const makeActionBtn = (className, title, svgHtml, onClick) => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = className;
+                        btn.title = title;
+                        btn.innerHTML = svgHtml;
+                        btn.addEventListener('click', onClick);
+                        return btn;
+                    };
 
                     // 失敗した予約のみ「次のタイミングへ戻す」導線を出す（Agy #412）。
-                    // 一時障害（相手サーバーの5xx等）はこれで拾える。
-                    const requeueBtn = post.status === '失敗' ? `
-                        <button class="btn btn-xs btn-circle btn-ghost text-amber-400 hover:bg-amber-500/20" onclick="requeuePost('${post.id}')" title="次のタイミングで再試行">
-                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                            </svg>
-                        </button>
-                    ` : '';
+                    if (post.status === '失敗') {
+                        actionsWrap.appendChild(makeActionBtn(
+                            'btn btn-xs btn-circle btn-ghost text-amber-400 hover:bg-amber-500/20',
+                            '次のタイミングで再試行',
+                            '<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>',
+                            () => requeuePost(post.id)
+                        ));
+                    }
 
-                    // 失敗行はボタンが4個になり列幅を超えるため、はみ出さず折り返す
-                    const actions = `
-                        <div class="flex flex-wrap justify-end gap-1">
-                            ${requeueBtn}
-                            ${postNowBtn}
-                            <button class="btn btn-xs btn-circle btn-ghost text-sky-400 hover:bg-sky-500/20" onclick="editPost('${post.id}')" title="Edit">
-                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                            </button>
-                            <button class="btn btn-xs btn-circle btn-ghost text-red-400 hover:bg-red-500/20" onclick="deletePost('${post.id}')" title="Delete">
-                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                            </button>
-                        </div>
-                    `;
-                    
-                    tr.innerHTML = `
-                        <td><input type="checkbox" class="checkbox checkbox-xs row-select" data-id="${post.id}" onchange="updateBulkButtons()" aria-label="選択"></td>
-                        <td class="font-medium text-slate-300 text-sm whitespace-nowrap">${dtStr}</td>
-                        <td><div class="flex flex-wrap gap-1">${snsBadges}</div></td>
-                        <td class="max-w-[200px] truncate text-slate-300 text-sm" title="${post.content}">${contentPreview}</td>
-                        <td>${statusBadge}</td>
-                        <td>${actions}</td>
-                    `;
+                    if (!isPostedStatus(post.status)) {
+                        actionsWrap.appendChild(makeActionBtn(
+                            'btn btn-xs btn-circle btn-ghost text-emerald-400 hover:bg-emerald-500/20',
+                            'Post Now',
+                            '<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>',
+                            () => postNow(post.id)
+                        ));
+                    }
+
+                    actionsWrap.appendChild(makeActionBtn(
+                        'btn btn-xs btn-circle btn-ghost text-sky-400 hover:bg-sky-500/20',
+                        'Edit',
+                        '<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>',
+                        () => editPost(post.id)
+                    ));
+                    actionsWrap.appendChild(makeActionBtn(
+                        'btn btn-xs btn-circle btn-ghost text-red-400 hover:bg-red-500/20',
+                        'Delete',
+                        '<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>',
+                        () => deletePost(post.id)
+                    ));
+
+                    actionsTd.appendChild(actionsWrap);
+                    tr.appendChild(actionsTd);
                     tbody.appendChild(tr);
                 });
             } catch (err) {
@@ -1141,7 +1213,7 @@
         }
 
         async function cleanupFinished() {
-            const toDelete = schedulesData.filter(p => p.status === '投稿済み');
+            const toDelete = schedulesData.filter(p => isPostedStatus(p.status));
             if (toDelete.length === 0) {
                 showToast("No posted schedules to cleanup", "alert-info");
                 return;

@@ -178,6 +178,7 @@ pub async fn start_server(config: Config, config_path: String, port: u16) -> any
             sns_clients,
             false, // dry_run
         )
+        .with_retention_hours(config.effective_completed_retention_hours())
         .with_ai_generated_note(config.ai_generated_note.clone()),
     );
 
@@ -539,6 +540,7 @@ mod tests {
             default_allowed_timings: None,
             allowed_timings_tolerance_minutes: None,
             allowed_timings: None,
+            scheduled_posts: None,
             web_auth: Some(WebAuthConfig {
                 username: TEST_USERNAME.to_string(),
                 // テストの実行時間を抑えるためコストを最低にしてハッシュ化する

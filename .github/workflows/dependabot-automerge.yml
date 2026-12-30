@@ -1,13 +1,15 @@
 name: dependabot 自動マージ (main)
 
-# main(Rust版)の dependabot 依存更新PRについて、cargo test が通れば自動で
-# マージする(major更新は安全のため除外)。GITHUB_TOKEN でのマージ push は
-# release.yml を自動起動しない(GitHubの再帰防止)ため、マージ後に release を
-# 明示的に workflow_dispatch で起動する。cargo 依存更新なら release 側で
-# patch を +1 してタグ付きリリースまで自動化される。
+# GitHub が Public リポジトリで pull_request_target を既定ブロックするため、
+# CI ワークフローの完了をトリガーにする workflow_run 方式で自動マージを行う。
+# PR 側のコードは一切チェックアウトせず、gh api で PR メタデータを厳格検証した上で
+# major 更新以外の Dependabot PR のみ自動マージする。
+# GITHUB_TOKEN でのマージ push は release.yml を自動起動しない（GitHub の再帰防止）ため、
+# マージ成功後に release.yml を明示的に workflow_dispatch で起動する。
 on:
-  pull_request_target:
-    branches: [main]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
 
 permissions:
   contents: write
@@ -16,41 +18,104 @@ permissions:
 
 jobs:
   automerge:
-    if: ${{ github.actor == 'dependabot[bot]' }}
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-24.04
     steps:
-      - name: dependabot メタデータ取得
-        id: meta
-        uses: dependabot/fetch-metadata@v3
+      - name: 対象 PR の厳格検証と semver 判定
+        id: verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prs_json="$(gh api "repos/${REPO}/pulls?state=open&base=main&per_page=100")"
+          printf '%s' "$prs_json" | python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
 
-      # checkout v7 は pull_request_target / workflow_run 配下での
-      # fork PR のチェックアウトを既定で拒否する(allow-unsafe-pr-checkout で
-      # 明示的に opt-in しない限り)。dependabot のPRは同一リポジトリ内の
-      # ブランチ(dependabot/...)から作られ fork ではないため影響を受けない。
-      # fork からのPRをここで扱うようにする場合は、この制限を思い出すこと。
-      - name: ソースの取得(PRのhead)
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          repo = os.environ["REPO"]
+          head_sha = os.environ["WORKFLOW_RUN_HEAD_SHA"]
+          output_path = os.environ["GITHUB_OUTPUT"]
+          prs = json.load(sys.stdin)
 
-      - name: Rustツールチェインのセットアップ
-        uses: dtolnay/rust-toolchain@stable
+          def write_output(values: dict[str, str]) -> None:
+              with open(output_path, "a", encoding="utf-8") as f:
+                  for k, v in values.items():
+                      f.write(f"{k}={v}\n")
 
-      - name: ビルドキャッシュ
-        uses: Swatinem/rust-cache@v2
+          # workflow_run の head_sha に一致し、かつ同一リポジトリの dependabot PR のみ採用する
+          candidates = [
+              pr for pr in prs
+              if (pr.get("head") or {}).get("sha") == head_sha
+          ]
+          if len(candidates) != 1:
+              print(f"対象 PR が一意に特定できません (count={len(candidates)}, head_sha={head_sha})")
+              write_output({"should_merge": "false"})
+              sys.exit(0)
 
-      - name: テスト
-        run: cargo test --all
+          pr = candidates[0]
+          user_login = (pr.get("user") or {}).get("login")
+          draft = pr.get("draft", True)
+          base_ref = (pr.get("base") or {}).get("ref")
+          head = pr.get("head") or {}
+          head_repo_full = (head.get("repo") or {}).get("full_name")
+          head_ref = head.get("ref") or ""
+          pr_head_sha = head.get("sha") or ""
+          pr_url = pr.get("html_url") or ""
+          title = pr.get("title") or ""
+
+          checks = [
+              ("user.login == dependabot[bot]", user_login == "dependabot[bot]"),
+              ("draft == false", draft is False),
+              ("base.ref == main", base_ref == "main"),
+              ("head.repo.full_name == GITHUB_REPOSITORY", head_repo_full == repo),
+              ("head.ref starts with dependabot/", head_ref.startswith("dependabot/")),
+              ("head.sha == WORKFLOW_RUN_HEAD_SHA", pr_head_sha == head_sha),
+          ]
+          failed = [name for name, ok in checks if not ok]
+          if failed:
+              print(f"安全検証を満たさないためスキップ: {', '.join(failed)}")
+              write_output({"should_merge": "false"})
+              sys.exit(0)
+
+          # PR タイトルの "from <old> to <new>" からメジャー更新や解析不能を安全側で除外する
+          m = re.search(r"\bfrom\s+v?(\d+)(?:\.\d+)*\s+to\s+v?(\d+)(?:\.\d+)*\b", title, re.IGNORECASE)
+          if not m:
+              print(f"PR タイトルからバージョン変更を解析できないためスキップ: {title}")
+              write_output({"should_merge": "false"})
+              sys.exit(0)
+
+          old_major, new_major = int(m.group(1)), int(m.group(2))
+          if old_major != new_major:
+              print(f"メジャー更新のため自動マージをスキップ: {old_major} -> {new_major} ({title})")
+              write_output({"should_merge": "false"})
+              sys.exit(0)
+
+          print(f"自動マージ対象として承認: {pr_url} ({title})")
+          write_output({
+              "should_merge": "true",
+              "pr_url": pr_url,
+              "head_sha": pr_head_sha,
+          })
+          PY
 
       - name: 自動マージ(major更新以外)
         id: merge
-        if: ${{ steps.meta.outputs.update-type != 'version-update:semver-major' }}
+        if: ${{ steps.verify.outputs.should_merge == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --squash --delete-branch "${{ github.event.pull_request.html_url }}"
+          PR_URL: ${{ steps.verify.outputs.pr_url }}
+          HEAD_SHA: ${{ steps.verify.outputs.head_sha }}
+        run: gh pr merge --squash --delete-branch --match-head-commit "${HEAD_SHA}" "${PR_URL}"
 
       - name: リリースの起動(マージ成功時)
-        if: ${{ steps.merge.outcome == 'success' }}
+        if: ${{ steps.verify.outputs.should_merge == 'true' && steps.merge.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run release.yml --ref main

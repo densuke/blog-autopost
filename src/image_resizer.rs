@@ -50,6 +50,12 @@ impl ImageResizer {
                 max_height: 2048,
                 default_quality: 85,
             },
+            "facebook" => SnsLimits {
+                max_file_size: 10 * 1024 * 1024, // 10MB
+                max_width: 2048,
+                max_height: 2048,
+                default_quality: 85,
+            },
             _ => SnsLimits {
                 max_file_size: 1024 * 1024, // デフォルトはBluesky基準
                 max_width: 2000,

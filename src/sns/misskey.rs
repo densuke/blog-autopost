@@ -10,6 +10,7 @@ pub struct MisskeyClient {
     base_url: String,
     access_token: String,
     account_name: String,
+    default_sensitive: bool,
 }
 
 impl MisskeyClient {
@@ -25,22 +26,29 @@ impl MisskeyClient {
             base_url,
             access_token,
             account_name,
+            default_sensitive: false,
         })
+    }
+
+    /// 設定ファイル由来のセンシティブ既定値を設定する。
+    pub fn with_default_sensitive(mut self, sensitive: bool) -> Self {
+        self.default_sensitive = sensitive;
+        self
     }
 
     async fn upload_drive_file_data(
         &self,
         bytes: Vec<u8>,
-        mime: &str,
         sensitive: bool,
     ) -> anyhow::Result<String> {
         let resizer = crate::image_resizer::ImageResizer::new(false);
         let resized_bytes = resizer.resize_image_data(&bytes, "misskey")?;
+        let (mime, file_name) = super::detect_upload_image_meta(&resized_bytes);
 
         let url = format!("{}/api/drive/files/create", self.base_url);
 
         let part = reqwest::multipart::Part::bytes(resized_bytes)
-            .file_name("image.jpg")
+            .file_name(file_name)
             .mime_str(mime)?;
 
         let form = reqwest::multipart::Form::new()
@@ -79,20 +87,13 @@ impl SnsClient for MisskeyClient {
 
     async fn post(&self, content: &PostContent) -> anyhow::Result<PostResult> {
         let mut file_ids = Vec::new();
+        let is_sensitive = content.sensitive || self.default_sensitive;
 
         // 1. image_urlの処理
         if let Some(img_url) = &content.image_url {
             match super::download_image(&self.client, img_url).await {
-                Ok(Some((bytes, mime))) => {
-                    let upload_mime = if mime == "image/png" || mime == "image/jpeg" {
-                        mime
-                    } else {
-                        "image/jpeg".to_string()
-                    };
-                    match self
-                        .upload_drive_file_data(bytes, &upload_mime, content.sensitive)
-                        .await
-                    {
+                Ok(Some((bytes, _mime))) => {
+                    match self.upload_drive_file_data(bytes, is_sensitive).await {
                         Ok(id) => file_ids.push(id),
                         Err(e) => println!("Warning: Failed to upload file to Misskey: {}", e),
                     }
@@ -106,22 +107,12 @@ impl SnsClient for MisskeyClient {
         if let Some(paths) = &content.media_paths {
             for path in paths {
                 match std::fs::read(path) {
-                    Ok(bytes) => {
-                        let mime = if path.ends_with(".png") {
-                            "image/png"
-                        } else {
-                            "image/jpeg"
-                        };
-                        match self
-                            .upload_drive_file_data(bytes, mime, content.sensitive)
-                            .await
-                        {
-                            Ok(id) => file_ids.push(id),
-                            Err(e) => {
-                                println!("Warning: Failed to upload local media to Misskey: {}", e)
-                            }
+                    Ok(bytes) => match self.upload_drive_file_data(bytes, is_sensitive).await {
+                        Ok(id) => file_ids.push(id),
+                        Err(e) => {
+                            println!("Warning: Failed to upload local media to Misskey: {}", e)
                         }
-                    }
+                    },
                     Err(e) => println!("Warning: Failed to read local media file {}: {}", path, e),
                 }
             }
@@ -455,6 +446,66 @@ mod tests {
 
         assert!(result.success);
         assert_eq!(result.post_id.as_deref(), Some("note-noimg"));
+    }
+
+    /// 設定の既定センシティブ指定が有効な場合、content.sensitive が false でも true を送る。
+    #[tokio::test]
+    async fn test_post_applies_default_sensitive_flag() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/img.png"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(tiny_png())
+                    .insert_header("content-type", "image/png"),
+            )
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/drive/files/create"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "file-s1" })),
+            )
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/notes/create"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "createdNote": { "id": "note-s1" }
+            })))
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "既定センシティブ".to_string(),
+            image_url: Some(format!("{}/img.png", server.uri())),
+            sensitive: false,
+            ..Default::default()
+        };
+
+        let result = client_for(&server)
+            .with_default_sensitive(true)
+            .post(&content)
+            .await
+            .unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.unwrap();
+        let upload_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/api/drive/files/create")
+            .expect("アップロードリクエストが飛ぶはず");
+        let body = String::from_utf8_lossy(&upload_req.body);
+        assert!(body.contains("isSensitive"), "body: {}", body);
+        assert!(body.contains("true"), "body: {}", body);
+        assert!(
+            body.contains("image/png"),
+            "PNG MIME が維持されるはず: {}",
+            body
+        );
     }
 
     /// ai_generated が有効な場合、文末に既定の注記が付与される。

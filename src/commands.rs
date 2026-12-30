@@ -23,9 +23,6 @@ pub use list::{list_feeds, list_sns};
 
 use sns_clients::{build_sns_clients, filter_sns_clients};
 
-///
-/// グローバルオプション（`--limit` / `--debug` / `--verbose` / `--sensitive` /
-/// `--config`）は `cli` から参照する。
 /// 設定から監視対象フィードの `(feed_url, feed_name)` 一覧を取り出す。
 ///
 /// `feed_url` が空のフィードは除外する。Check と Touch の双方で使用し、
@@ -101,7 +98,7 @@ pub async fn run_command(command: Commands, config_data: Config, cli: &Cli) -> a
             web::start_server(config_data, cli.config.clone(), port).await?;
         }
         Commands::Schedule { action } => {
-            schedule::run(action, &config_data, cli.ai_generated).await?
+            schedule::run(action, &config_data, cli.sensitive, cli.ai_generated).await?
         }
         Commands::Mcp { action } => run_mcp_setup(action, &config_data)?,
     }

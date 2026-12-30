@@ -235,7 +235,9 @@ pub(crate) async fn handle_tool_call(
             let posts = state.store.get_all_posts().await?;
             let mut filtered = posts;
             if let Some(s) = status_filter {
-                filtered.retain(|p| p.status == s);
+                let target = crate::scheduled::compat::normalize_status(s);
+                filtered
+                    .retain(|p| crate::scheduled::compat::normalize_status(&p.status) == target);
             }
             filtered.sort_by_key(|p| p.scheduled_at);
 
@@ -290,7 +292,7 @@ pub(crate) async fn handle_tool_call(
                 Some(targets) => targets,
                 None => {
                     // 未指定なら投稿できる種別だけを対象にする。
-                    // Threads / Tumblr を含めても投稿時に落ちるだけなので入れない。
+                    // Tumblr などの未対応種別を含めても投稿時に落ちるだけなので入れない。
                     state
                         .config
                         .sns
@@ -311,9 +313,12 @@ pub(crate) async fn handle_tool_call(
             // 投稿時刻までに消えても投稿できるようにするため。
             let processed_media = copy_media_to_uploads(&state, media)?;
 
-            use chrono::TimeZone;
             if auto_slot {
-                let finder = crate::timing::SlotFinder::new(&state.timing_manager, &state.store, 5);
+                let finder = crate::timing::SlotFinder::new(
+                    &state.timing_manager,
+                    &state.store,
+                    state.config.effective_tolerance_minutes(),
+                );
                 let mut created_posts = Vec::new();
                 for sns_name in &target_sns {
                     if let Some(dt) = finder.find_next_available_slot(sns_name, None, 7).await? {
@@ -344,21 +349,8 @@ pub(crate) async fn handle_tool_call(
                 }
                 Ok(out)
             } else if let Some(at_str) = at {
-                let parsed_time = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(at_str) {
-                    dt.with_timezone(&chrono::Local)
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(at_str, "%Y-%m-%d %H:%M:%S")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(at_str, "%Y-%m-%d %H:%M")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else {
-                    return Err(anyhow::anyhow!(
-                        "Invalid datetime format. Use RFC3339 or 'YYYY-MM-DD HH:MM:SS'"
-                    ));
-                };
+                let parsed_time = crate::scheduled::compat::parse_flexible_datetime(at_str)
+                    .map_err(|e| anyhow::anyhow!("Invalid datetime format: {e}"))?;
 
                 let mut post = crate::scheduled::ScheduledPost::new(
                     text,
@@ -393,21 +385,9 @@ pub(crate) async fn handle_tool_call(
             if let Some(t) = args.get("text").and_then(|t| t.as_str()) {
                 post.content = t.to_string();
             }
-            use chrono::TimeZone;
             if let Some(at_str) = args.get("at").and_then(|a| a.as_str()) {
-                let parsed_time = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(at_str) {
-                    dt.with_timezone(&chrono::Local)
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(at_str, "%Y-%m-%d %H:%M:%S")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(at_str, "%Y-%m-%d %H:%M")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else {
-                    return Err(anyhow::anyhow!("Invalid datetime format"));
-                };
+                let parsed_time = crate::scheduled::compat::parse_flexible_datetime(at_str)
+                    .map_err(|e| anyhow::anyhow!("Invalid datetime format: {e}"))?;
                 post.scheduled_at = parsed_time;
             }
             if let Some(sns_arg) = args.get("sns").and_then(|s| s.as_str()) {

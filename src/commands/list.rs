@@ -210,6 +210,7 @@ mod tests {
             default_allowed_timings: None,
             allowed_timings_tolerance_minutes: None,
             allowed_timings: None,
+            scheduled_posts: None,
             web_auth: None,
             mcp: None,
             extra: HashMap::new(),
@@ -259,6 +260,11 @@ mod tests {
                     access_token: "at".to_string(),
                     access_token_secret: "ats".to_string(),
                 },
+                SnsConfig::Facebook {
+                    name: "fb-main".to_string(),
+                    page_id: "123".to_string(),
+                    page_access_token: "t".to_string(),
+                },
                 SnsConfig::Threads {
                     name: "threads-main".to_string(),
                     user_id: "u".to_string(),
@@ -307,6 +313,16 @@ mod tests {
                     consumer_secret: String::new(),
                     access_token: String::new(),
                     access_token_secret: String::new(),
+                },
+                SnsConfig::Facebook {
+                    name: "fb-empty".to_string(),
+                    page_id: String::new(),
+                    page_access_token: String::new(),
+                },
+                SnsConfig::Threads {
+                    name: "threads-empty".to_string(),
+                    user_id: String::new(),
+                    access_token: String::new(),
                 },
             ],
             None,
