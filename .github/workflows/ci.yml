@@ -1,7 +1,8 @@
 name: CI
 
 # main への Pull Request と push で書式検査・静的解析・テスト・カバレッジ計測を行う。
-# dependabot の PR は dependabot-automerge.yml 側でテストされるため、ここでは除外する。
+# Dependabot の PR も含め、すべての PR で同じ品質ゲート（書式・clippy・テスト・カバレッジ）を
+# 実行する。成功後、dependabot-automerge.yml が workflow_run で自動マージを行う。
 #
 # カバレッジの閾値は coverage-threshold.txt で管理する。閾値は引き下げないこと。
 # テスト追加でカバレッジが上がったら、同じPR内で閾値も引き上げる(ラチェット方式)。
@@ -24,7 +25,6 @@ concurrency:
 
 jobs:
   check:
-    if: ${{ github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     steps:
       - name: ソースの取得
