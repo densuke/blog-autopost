@@ -34,6 +34,7 @@ fn load_config(path: &str) -> anyhow::Result<config::Config> {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Ok(config::Config {
                 announcement_text: None,
+                ai_generated_note: None,
                 blog: None,
                 sns: vec![],
                 templates: Default::default(),

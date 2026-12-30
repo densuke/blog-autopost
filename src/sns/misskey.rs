@@ -123,6 +123,9 @@ impl SnsClient for MisskeyClient {
         if let Some(link_url) = &content.link_url {
             post_text = format!("{} {}", post_text, link_url);
         }
+        // Misskey API の notes/create には投稿単位のAI生成/Botフラグが存在しない
+        // (isBot はアカウント単位の設定)。そのため文末注記で明示する。
+        let post_text = content.format_text_with_ai_note(&post_text);
         let mut payload = json!({
             "i": self.access_token,
             "text": post_text,
@@ -503,6 +506,63 @@ mod tests {
             "PNG MIME が維持されるはず: {}",
             body
         );
+    }
+
+    /// ai_generated が有効な場合、文末に既定の注記が付与される。
+    #[tokio::test]
+    async fn test_post_appends_ai_generated_note() {
+        let server = MockServer::start().await;
+        let expected_text = format!("本文\n\n{}", crate::sns::models::DEFAULT_AI_GENERATED_NOTE);
+        Mock::given(method("POST"))
+            .and(path("/api/notes/create"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "i": "dummy_token",
+                "text": expected_text
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "createdNote": { "id": "note-ai1" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            ai_generated: true,
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+    }
+
+    /// link_url 併用時は URL の後ろにカスタム注記が付与される。
+    #[tokio::test]
+    async fn test_post_appends_custom_ai_note_after_link_url() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/notes/create"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "i": "dummy_token",
+                "text": "本文 https://example.com/a\n\n※ AI生成カスタム"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "createdNote": { "id": "note-ai2" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            link_url: Some("https://example.com/a".to_string()),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI生成カスタム".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
     }
 
     /// テスト用の 1x1 PNG バイト列を作る。

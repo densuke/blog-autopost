@@ -62,6 +62,10 @@ pub(crate) fn tool_definitions() -> Vec<serde_json::Value> {
                     "sensitive": {
                         "type": "boolean",
                         "description": "添付メディアをセンシティブとして扱う（現状 Misskey のみ有効）"
+                    },
+                    "ai_generated": {
+                        "type": "boolean",
+                        "description": "AI生成によるポストであることを明示する（文末に注記を付与し、対応SNSではAPIフラグも有効化）"
                     }
                 },
                 "required": ["text"]
@@ -78,7 +82,11 @@ pub(crate) fn tool_definitions() -> Vec<serde_json::Value> {
                     "at": { "type": "string", "description": "変更後の予定時刻 (RFC3339形式)" },
                     "sns": { "type": "string", "description": "変更後のSNS名" },
                     "status": { "type": "string", "description": "変更後のステータス" },
-                    "link": { "type": "string", "description": "変更後のリンクURL" }
+                    "link": { "type": "string", "description": "変更後のリンクURL" },
+                    "ai_generated": {
+                        "type": "boolean",
+                        "description": "AI生成によるポストであることを明示する（文末に注記を付与し、対応SNSではAPIフラグも有効化）"
+                    }
                 },
                 "required": ["id"]
             }
@@ -104,7 +112,8 @@ pub(crate) fn tool_definitions() -> Vec<serde_json::Value> {
                     "sns": { "type": "string", "description": "送信先SNS名（カンマ区切り。省略時は全SNS）" },
                     "media": { "type": "array", "items": { "type": "string" }, "description": "添付するローカル画像パス（許可ディレクトリ配下のみ）" },
                     "link": { "type": "string", "description": "添付するリンクURL" },
-                    "sensitive": { "type": "boolean", "description": "添付メディアをセンシティブとして扱う（現状 Misskey のみ有効）" }
+                    "sensitive": { "type": "boolean", "description": "添付メディアをセンシティブとして扱う（現状 Misskey のみ有効）" },
+                    "ai_generated": { "type": "boolean", "description": "AI生成によるポストであることを明示する（文末に注記を付与し、対応SNSではAPIフラグも有効化）" }
                 },
                 "required": ["text"]
             }
@@ -274,6 +283,10 @@ pub(crate) async fn handle_tool_call(
                 .get("sensitive")
                 .and_then(|s| s.as_bool())
                 .unwrap_or(false);
+            let ai_generated = args
+                .get("ai_generated")
+                .and_then(|s| s.as_bool())
+                .unwrap_or(false);
 
             let target_sns = match parse_sns_targets(sns) {
                 Some(targets) => targets,
@@ -317,6 +330,7 @@ pub(crate) async fn handle_tool_call(
                         );
                         post.link_url = link.clone();
                         post.sensitive = sensitive;
+                        post.ai_generated = ai_generated;
                         let created = state.store.create_post(post).await?;
                         created_posts.push(created);
                     }
@@ -346,6 +360,7 @@ pub(crate) async fn handle_tool_call(
                 );
                 post.link_url = link;
                 post.sensitive = sensitive;
+                post.ai_generated = ai_generated;
                 let created = state.store.create_post(post).await?;
                 Ok(format!(
                     "Successfully scheduled post:\n  ID: {}\n  Time: {}\n  SNS: {:?}",
@@ -391,6 +406,9 @@ pub(crate) async fn handle_tool_call(
             if let Some(l) = args.get("link").and_then(|l| l.as_str()) {
                 post.link_url = Some(l.to_string());
             }
+            if let Some(ai) = args.get("ai_generated").and_then(|v| v.as_bool()) {
+                post.ai_generated = ai;
+            }
 
             post.updated_at = chrono::Local::now();
             let updated = state.store.update_post(id, post).await?;
@@ -435,6 +453,10 @@ pub(crate) async fn handle_tool_call(
                 .get("sensitive")
                 .and_then(|s| s.as_bool())
                 .unwrap_or(false);
+            let ai_generated = args
+                .get("ai_generated")
+                .and_then(|s| s.as_bool())
+                .unwrap_or(false);
 
             let targets = parse_sns_targets(sns);
             let (sns_clients, unsupported) =
@@ -473,6 +495,8 @@ pub(crate) async fn handle_tool_call(
                 },
                 link_url: link,
                 sensitive,
+                ai_generated,
+                ai_generated_note: state.config.ai_generated_note.clone(),
             };
 
             let mut out = String::new();
@@ -1517,6 +1541,168 @@ mod tests {
 
         let posts = app.state.store.get_all_posts().await.unwrap();
         assert!(posts[0].sensitive);
+    }
+
+    // --- ai_generated フラグ ---
+
+    #[tokio::test]
+    async fn add_scheduleはai_generatedを保存する() {
+        let app = app();
+
+        call(
+            &app,
+            "add_schedule",
+            json!({
+                "text": "AI生成指定",
+                "at": "2030-06-20 18:00",
+                "sns": "mastodon",
+                "ai_generated": true,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let posts = app.state.store.get_all_posts().await.unwrap();
+        assert!(posts[0].ai_generated, "ai_generated が予約へ伝わること");
+    }
+
+    #[tokio::test]
+    async fn add_scheduleはai_generated未指定でfalseになる() {
+        let app = app();
+
+        call(
+            &app,
+            "add_schedule",
+            json!({ "text": "通常投稿", "at": "2030-06-20 18:00", "sns": "mastodon" }),
+        )
+        .await
+        .unwrap();
+
+        let posts = app.state.store.get_all_posts().await.unwrap();
+        assert!(!posts[0].ai_generated);
+    }
+
+    #[tokio::test]
+    async fn auto_slotの予約にもai_generatedが伝わる() {
+        let app = setup_test_app_with_config(Some(SECRET.to_string()), |config| {
+            config.default_allowed_timings =
+                Some(vec![("*".to_string(), vec!["09:00".to_string()])]);
+            config.sns = vec![SnsConfig::Mastodon {
+                name: "mstdn-main".to_string(),
+                instance_url: "https://mstdn.example.com".to_string(),
+                access_token: "t".to_string(),
+            }];
+        });
+
+        call(
+            &app,
+            "add_schedule",
+            json!({ "text": "AI自動枠", "auto_slot": true, "ai_generated": true }),
+        )
+        .await
+        .unwrap();
+
+        let posts = app.state.store.get_all_posts().await.unwrap();
+        assert!(posts[0].ai_generated);
+    }
+
+    #[tokio::test]
+    async fn update_scheduleでai_generatedを更新し省略時は維持する() {
+        let app = app();
+        let id = seed(&app, "更新対象", 60).await;
+
+        call(
+            &app,
+            "update_schedule",
+            json!({ "id": id, "ai_generated": true }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.state
+                .store
+                .get_post_by_id(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .ai_generated
+        );
+
+        // 省略時は維持される
+        call(
+            &app,
+            "update_schedule",
+            json!({ "id": id, "text": "本文だけ変更" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.state
+                .store
+                .get_post_by_id(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .ai_generated
+        );
+
+        // false で解除できる
+        call(
+            &app,
+            "update_schedule",
+            json!({ "id": id, "ai_generated": false }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !app.state
+                .store
+                .get_post_by_id(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .ai_generated
+        );
+    }
+
+    #[tokio::test]
+    async fn post_nowはai_generatedとカスタム注記を適用する() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(body_json(json!({
+                "status": "MCP即時投稿\n\n※ MCP AI生成"
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "url": "https://mstdn.example.com/@u/mcp-ai" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let app = setup_test_app_with_config(Some(SECRET.to_string()), move |config| {
+            config.ai_generated_note = Some("※ MCP AI生成".to_string());
+            config.sns = vec![SnsConfig::Mastodon {
+                name: "mstdn-main".to_string(),
+                instance_url: uri,
+                access_token: "t".to_string(),
+            }];
+        });
+
+        let out = call(
+            &app,
+            "post_now",
+            json!({ "text": "MCP即時投稿", "sns": "mastodon", "ai_generated": true }),
+        )
+        .await
+        .unwrap();
+
+        assert!(out.contains("[Success]"), "実際の出力:\n{}", out);
     }
 
     // --- 未対応SNSの明示エラー ---

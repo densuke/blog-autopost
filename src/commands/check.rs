@@ -74,7 +74,8 @@ pub async fn run(
         cli.limit,
         cli.debug,
         cli.sensitive,
-    );
+    )
+    .with_ai_generated(cli.ai_generated);
 
     let mut total = 0usize;
     for (feed_url, feed_name) in &feeds {

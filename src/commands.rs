@@ -97,7 +97,9 @@ pub async fn run_command(command: Commands, config_data: Config, cli: &Cli) -> a
             println!("Starting Web UI server on port {}...", port);
             web::start_server(config_data, cli.config.clone(), port).await?;
         }
-        Commands::Schedule { action } => schedule::run(action, &config_data, cli.sensitive).await?,
+        Commands::Schedule { action } => {
+            schedule::run(action, &config_data, cli.sensitive, cli.ai_generated).await?
+        }
         Commands::Mcp { action } => run_mcp_setup(action, &config_data)?,
     }
 

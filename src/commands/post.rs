@@ -10,7 +10,7 @@ use blog_autopost_rs::sns::{
 use std::sync::Arc;
 
 use crate::cli::Cli;
-use crate::commands::length_check::check_length;
+use crate::commands::length_check::check_length_with_options;
 use crate::commands::sns_selector::SnsSelector;
 
 /// 投稿先の指定をまとめたもの。
@@ -250,7 +250,13 @@ pub async fn run(args: PostArgs, config_data: &Config, cli: &Cli) -> anyhow::Res
     let mut length_errors = Vec::new();
 
     for client in &sns_clients {
-        match check_length(client.as_ref(), &text, link.as_deref()) {
+        match check_length_with_options(
+            client.as_ref(),
+            &text,
+            link.as_deref(),
+            cli.ai_generated,
+            config_data.ai_generated_note.as_deref(),
+        ) {
             Some(err) => length_errors.push(err),
             None => client_post_contents.push((
                 client.clone(),
@@ -260,6 +266,8 @@ pub async fn run(args: PostArgs, config_data: &Config, cli: &Cli) -> anyhow::Res
                     media_paths: media.clone(),
                     link_url: link.clone(),
                     sensitive: cli.sensitive,
+                    ai_generated: cli.ai_generated,
+                    ai_generated_note: config_data.ai_generated_note.clone(),
                 },
             )),
         }
@@ -314,6 +322,7 @@ mod tests {
     fn full_config() -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![
                 SnsConfig::Mastodon {
@@ -364,6 +373,7 @@ mod tests {
     fn empty_config() -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![],
             templates: HashMap::new(),

@@ -179,6 +179,9 @@ impl SnsClient for FacebookClient {
             .link_url
             .clone()
             .or_else(|| Self::first_url_in_text(&content.text));
+        // Facebook Page の feed / photos には汎用的な投稿単位AI生成フラグがない
+        // (is_ai_generated は Reels 等の一部エンドポイント向け)。そのため文末注記で明示する。
+        let post_text = content.format_text_with_ai_note(&content.text);
 
         // ローカル添付画像: 未公開写真として上げ、feedのattached_mediaにまとめる。
         if let Some(paths) = &content.media_paths
@@ -192,7 +195,7 @@ impl SnsClient for FacebookClient {
                 }
             }
             if !media_fbids.is_empty() {
-                let mut form = vec![("message".to_string(), content.text.clone())];
+                let mut form = vec![("message".to_string(), post_text.clone())];
                 if let Some(link) = &link_url {
                     form.push(("link".to_string(), link.clone()));
                 }
@@ -218,6 +221,7 @@ impl SnsClient for FacebookClient {
             {
                 caption = format!("{}\n{}", caption, link);
             }
+            let caption = content.format_text_with_ai_note(&caption);
             let photo_result = self
                 .send_form(
                     "photos",
@@ -236,7 +240,7 @@ impl SnsClient for FacebookClient {
             );
         }
 
-        let mut form = vec![("message".to_string(), content.text.clone())];
+        let mut form = vec![("message".to_string(), post_text)];
         if let Some(link) = &link_url {
             form.push(("link".to_string(), link.clone()));
         }
@@ -490,5 +494,138 @@ mod tests {
         assert_eq!(client.name(), "facebook");
         assert_eq!(client.account_name(), "facebook-main");
         assert_eq!(client.max_characters(), 63_206);
+    }
+
+    /// application/x-www-form-urlencoded 形式のボディをキー・値ペアへ展開する。
+    fn parse_form(body: &[u8]) -> std::collections::HashMap<String, String> {
+        std::str::from_utf8(body)
+            .expect("UTF-8であること")
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                let decode = |s: &str| {
+                    let plus_as_space = s.replace('+', " ");
+                    urlencoding::decode(&plus_as_space)
+                        .expect("デコード可能であること")
+                        .into_owned()
+                };
+                (decode(k), decode(v))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn ai生成のfeed投稿はmessage末尾に注記が付く() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/feed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "1234567890_ai1"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "ブログを更新しました".to_string(),
+            ai_generated: true,
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let form = parse_form(&requests[0].body);
+        assert_eq!(
+            form.get("message").map(String::as_str),
+            Some(
+                format!(
+                    "ブログを更新しました\n\n{}",
+                    crate::sns::models::DEFAULT_AI_GENERATED_NOTE
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn ai生成のphotos投稿はcaption末尾に注記が付く() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/photos"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "999", "post_id": "1234567890_ai2"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "新着記事".to_string(),
+            image_url: Some("https://example.com/thumb.jpg".to_string()),
+            link_url: Some("https://example.com/post".to_string()),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI生成記事".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let form = parse_form(&requests[0].body);
+        assert_eq!(
+            form.get("caption").map(String::as_str),
+            Some("新着記事\nhttps://example.com/post\n\n※ AI生成記事")
+        );
+    }
+
+    #[tokio::test]
+    async fn ai生成のローカル画像投稿はmessage末尾に注記が付く() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/photos"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "555"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/feed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "1234567890_ai3"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().expect("一時ディレクトリ");
+        let file = dir.path().join("img.png");
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .expect("PNG生成");
+        std::fs::write(&file, png_buf.into_inner()).expect("一時ファイル");
+
+        let content = PostContent {
+            text: "写真付き".to_string(),
+            media_paths: Some(vec![file.to_string_lossy().to_string()]),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI写真付き".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let feed_form = parse_form(&requests[1].body);
+        assert_eq!(
+            feed_form.get("message").map(String::as_str),
+            Some("写真付き\n\n※ AI写真付き")
+        );
     }
 }

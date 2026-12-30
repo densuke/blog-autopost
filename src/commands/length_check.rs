@@ -39,12 +39,42 @@ impl std::fmt::Display for LengthError {
 /// # Returns
 ///
 /// 本文として数えられる文字数。
+#[cfg(test)]
 pub fn calculate_length(client: &dyn SnsClient, text: &str, link: Option<&str>) -> usize {
-    let mut length = text.chars().count();
+    calculate_length_with_options(client, text, link, false, None)
+}
 
-    if !client.embeds_link_separately()
-        && let Some(l) = link
-    {
+/// AI生成注記の付与有無を考慮して、投稿本文の文字数を計算する。
+///
+/// `ai_generated` が `true` で、かつ本文に注記がまだ含まれていない場合のみ
+/// `\n\n` + 注記文字数を加算する。
+pub fn calculate_length_with_options(
+    client: &dyn SnsClient,
+    text: &str,
+    link: Option<&str>,
+    ai_generated: bool,
+    ai_generated_note: Option<&str>,
+) -> usize {
+    let embeds_link_separately = client.embeds_link_separately();
+    let has_inline_link = !embeds_link_separately && link.is_some();
+
+    if ai_generated {
+        let note = blog_autopost_rs::sns::models::resolve_ai_generated_note(ai_generated_note);
+        if has_inline_link {
+            let l = link.unwrap();
+            let mut length = text.chars().count() + 1 + client.url_char_weight(l);
+            if !text.contains(note) {
+                length += "\n\n".chars().count() + note.chars().count();
+            }
+            return length;
+        }
+        return blog_autopost_rs::sns::models::append_ai_generated_note(text, note)
+            .chars()
+            .count();
+    }
+
+    let mut length = text.chars().count();
+    if !embeds_link_separately && let Some(l) = link {
         // 本文とURLの間の半角スペース1文字分を加える
         length += 1 + client.url_char_weight(l);
     }
@@ -53,9 +83,22 @@ pub fn calculate_length(client: &dyn SnsClient, text: &str, link: Option<&str>) 
 }
 
 /// 文字数の上限を超えている場合に `LengthError` を返す。
+#[cfg(test)]
 pub fn check_length(client: &dyn SnsClient, text: &str, link: Option<&str>) -> Option<LengthError> {
+    check_length_with_options(client, text, link, false, None)
+}
+
+/// AI生成注記の付与有無を考慮して、文字数上限を超えている場合に `LengthError` を返す。
+pub fn check_length_with_options(
+    client: &dyn SnsClient,
+    text: &str,
+    link: Option<&str>,
+    ai_generated: bool,
+    ai_generated_note: Option<&str>,
+) -> Option<LengthError> {
     let max_length = client.max_characters();
-    let actual_length = calculate_length(client, text, link);
+    let actual_length =
+        calculate_length_with_options(client, text, link, ai_generated, ai_generated_note);
 
     if actual_length > max_length {
         Some(LengthError {
@@ -256,5 +299,62 @@ mod tests {
         };
 
         assert_eq!(err.to_string(), "x (x-main) - 制限: 280文字, 予定: 300文字");
+    }
+
+    #[test]
+    fn ai生成注記ありで文字数が加算され超過を検出できる() {
+        let client = StubClient::new("mastodon", 20, Some(23));
+        let err = check_length_with_options(&client, "あいうえお", None, true, None)
+            .expect("既定注記25文字が加わり超過するはず");
+        assert_eq!(
+            err.actual_length,
+            5 + 2
+                + blog_autopost_rs::sns::models::DEFAULT_AI_GENERATED_NOTE
+                    .chars()
+                    .count()
+        );
+    }
+
+    #[test]
+    fn ai生成注記が既に本文に含まれる場合は二重加算しない() {
+        let client = StubClient::new("misskey", 100, None);
+        let note = "※ AI生成";
+        let text = format!("本文\n\n{}", note);
+        assert_eq!(
+            calculate_length_with_options(&client, &text, None, true, Some(note)),
+            text.chars().count()
+        );
+    }
+
+    #[test]
+    fn リンク併用時のカスタム注記文字数を計算できる() {
+        let client = StubClient::new("x", 100, Some(23));
+        // "本文"(2) + " "(1) + URL(23) + "\n\n"(2) + "※ AI"(4) = 32
+        assert_eq!(
+            calculate_length_with_options(
+                &client,
+                "本文",
+                Some("https://example.com/very/long/path"),
+                true,
+                Some("※ AI"),
+            ),
+            32
+        );
+    }
+
+    #[test]
+    fn blueskyはリンクを除外してai生成注記のみ加算する() {
+        let client = StubClient::new("bluesky", 100, None).with_separate_link();
+        // "本文"(2) + "\n\n"(2) + "※ AI"(4) = 8
+        assert_eq!(
+            calculate_length_with_options(
+                &client,
+                "本文",
+                Some("https://example.com/article"),
+                true,
+                Some("※ AI"),
+            ),
+            8
+        );
     }
 }

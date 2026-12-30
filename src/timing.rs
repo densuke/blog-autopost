@@ -232,6 +232,7 @@ mod tests {
     fn test_config() -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![SnsConfig::Mastodon {
                 name: "mstdn-main".to_string(),

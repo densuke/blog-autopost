@@ -403,6 +403,7 @@ mod tests {
         fn config_with(sns: Vec<SnsConfig>) -> Config {
             Config {
                 announcement_text: None,
+                ai_generated_note: None,
                 blog: None,
                 sns,
                 templates: HashMap::new(),
@@ -528,6 +529,7 @@ mod tests {
         fn config_with(sns: Vec<SnsConfig>) -> Config {
             Config {
                 announcement_text: None,
+                ai_generated_note: None,
                 blog: None,
                 sns,
                 templates: HashMap::new(),

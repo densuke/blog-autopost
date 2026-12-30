@@ -23,6 +23,10 @@ pub struct Cli {
     #[arg(long)]
     pub sensitive: bool,
 
+    /// AI生成によるポストであることを明示します（文末に注記を付与し、対応SNSではAPIフラグを有効化）
+    #[arg(long, global = true)]
+    pub ai_generated: bool,
+
     /// 登録されているSNSアカウントの一覧を表示します
     #[arg(long)]
     pub list_sns: bool,
@@ -215,5 +219,9 @@ pub enum ScheduleAction {
         /// 変更後のリンクURL
         #[arg(short, long)]
         link: Option<String>,
+
+        /// AI生成ポストの明示を解除する
+        #[arg(long)]
+        no_ai_generated: bool,
     },
 }

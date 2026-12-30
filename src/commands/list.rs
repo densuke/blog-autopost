@@ -203,6 +203,7 @@ mod tests {
     fn config_with(sns: Vec<SnsConfig>, blog: Option<Vec<BlogConfig>>) -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog,
             sns,
             templates: HashMap::new(),

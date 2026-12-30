@@ -13,6 +13,9 @@ pub type AllowedTimingsBySns = HashMap<String, AllowedTimings>;
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub struct Config {
     pub announcement_text: Option<String>,
+    /// AI生成ポストに付与する注記テキスト。未指定時は既定の文言を使用する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_generated_note: Option<String>,
     pub blog: Option<Vec<BlogConfig>>,
     #[serde(default)]
     pub sns: Vec<SnsConfig>,
@@ -43,6 +46,13 @@ pub struct ScheduledPostsConfig {
 }
 
 impl Config {
+    /// 有効なAI生成ポスト注記テキストを返す。
+    ///
+    /// 未設定または空白のみの場合は [`crate::sns::models::DEFAULT_AI_GENERATED_NOTE`] を返す。
+    pub fn effective_ai_generated_note(&self) -> &str {
+        crate::sns::models::resolve_ai_generated_note(self.ai_generated_note.as_deref())
+    }
+
     /// 実際に使う投稿タイミングの許容誤差（分）を返す。未指定時は 5 分。
     pub fn effective_tolerance_minutes(&self) -> i64 {
         self.allowed_timings_tolerance_minutes.unwrap_or(5).max(0)
@@ -300,6 +310,44 @@ web_auth:
             !written.contains("login_max_attempts"),
             "実際の内容: {}",
             written
+        );
+        assert!(
+            !written.contains("ai_generated_note"),
+            "実際の内容: {}",
+            written
+        );
+    }
+
+    #[test]
+    fn ai_generated_noteの読み込みと書き戻しができる() {
+        let yaml = r#"
+ai_generated_note: "※ AIで生成した投稿です"
+"#;
+        let config = parse_config(yaml).expect("ai_generated_noteを解釈できるはず");
+        assert_eq!(
+            config.ai_generated_note.as_deref(),
+            Some("※ AIで生成した投稿です")
+        );
+        assert_eq!(
+            config.effective_ai_generated_note(),
+            "※ AIで生成した投稿です"
+        );
+
+        let written = serde_yaml::to_string(&config).expect("シリアライズできるはず");
+        assert!(
+            written.contains("ai_generated_note"),
+            "実際の内容: {written}"
+        );
+        let round_tripped = parse_config(&written).expect("読み直せるはず");
+        assert_eq!(round_tripped.ai_generated_note, config.ai_generated_note);
+    }
+
+    #[test]
+    fn ai_generated_note未設定時は既定文言を返す() {
+        let config = parse_config("sns: []\n").expect("解釈できるはず");
+        assert_eq!(
+            config.effective_ai_generated_note(),
+            crate::sns::models::DEFAULT_AI_GENERATED_NOTE
         );
     }
 

@@ -257,14 +257,19 @@ impl SnsClient for ThreadsClient {
             println!("Warning: Threadsはローカル画像を添付できないため、本文のみ投稿します");
         }
 
+        let post_text = content.format_text_with_ai_note(&content.text);
+
         if let Some(image_url) = &content.image_url {
-            let result = self
-                .create_and_publish(vec![
-                    ("media_type".to_string(), "IMAGE".to_string()),
-                    ("image_url".to_string(), image_url.clone()),
-                    ("text".to_string(), content.text.clone()),
-                ])
-                .await?;
+            let mut form = vec![
+                ("media_type".to_string(), "IMAGE".to_string()),
+                ("image_url".to_string(), image_url.clone()),
+                ("text".to_string(), post_text.clone()),
+            ];
+            if content.ai_generated {
+                // Threads API はコンテナ作成時のみ is_made_with_ai を受け付ける。
+                form.push(("is_made_with_ai".to_string(), "true".to_string()));
+            }
+            let result = self.create_and_publish(form).await?;
             if result.success {
                 return Ok(result);
             }
@@ -277,8 +282,11 @@ impl SnsClient for ThreadsClient {
 
         let mut form = vec![
             ("media_type".to_string(), "TEXT".to_string()),
-            ("text".to_string(), content.text.clone()),
+            ("text".to_string(), post_text),
         ];
+        if content.ai_generated {
+            form.push(("is_made_with_ai".to_string(), "true".to_string()));
+        }
         // リンクが明示され、本文に含まれていない場合だけリンクカードとして付ける。
         if let Some(link_url) = &content.link_url
             && !content.text.contains(link_url.as_str())
@@ -487,5 +495,125 @@ mod tests {
                 .unwrap()
                 .contains("FAILED_DOWNLOADING_IMAGE")
         );
+    }
+
+    /// application/x-www-form-urlencoded 形式のボディをキー・値ペアへ展開する。
+    fn parse_form(body: &[u8]) -> std::collections::HashMap<String, String> {
+        std::str::from_utf8(body)
+            .expect("UTF-8であること")
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                let decode = |s: &str| {
+                    let plus_as_space = s.replace('+', " ");
+                    urlencoding::decode(&plus_as_space)
+                        .expect("デコード可能であること")
+                        .into_owned()
+                };
+                (decode(k), decode(v))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn ai生成テキスト投稿はコンテナ作成時にis_made_with_aiと注記を送る() {
+        let server = MockServer::start().await;
+        mount_happy_path(&server).await;
+
+        let content = PostContent {
+            text: "hello threads".to_string(),
+            ai_generated: true,
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let container_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/12345/threads")
+            .expect("コンテナ作成リクエスト");
+        let form = parse_form(&container_req.body);
+        assert_eq!(
+            form.get("is_made_with_ai").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            form.get("text").map(String::as_str),
+            Some(
+                format!(
+                    "hello threads\n\n{}",
+                    crate::sns::models::DEFAULT_AI_GENERATED_NOTE
+                )
+                .as_str()
+            )
+        );
+
+        let publish_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/12345/threads_publish")
+            .expect("公開リクエスト");
+        let publish_form = parse_form(&publish_req.body);
+        assert!(
+            !publish_form.contains_key("is_made_with_ai"),
+            "threads_publish には付けない"
+        );
+    }
+
+    #[tokio::test]
+    async fn ai生成画像投稿は画像コンテナ作成時にis_made_with_aiと注記を送る() {
+        let server = MockServer::start().await;
+        mount_happy_path(&server).await;
+
+        let content = PostContent {
+            text: "with image".to_string(),
+            image_url: Some("https://example.com/a.png".to_string()),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI画像ポスト".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let container_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/12345/threads")
+            .expect("コンテナ作成リクエスト");
+        let form = parse_form(&container_req.body);
+        assert_eq!(form.get("media_type").map(String::as_str), Some("IMAGE"));
+        assert_eq!(
+            form.get("is_made_with_ai").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            form.get("text").map(String::as_str),
+            Some("with image\n\n※ AI画像ポスト")
+        );
+    }
+
+    #[tokio::test]
+    async fn ai生成フラグ無効時はis_made_with_aiと注記を送らない() {
+        let server = MockServer::start().await;
+        mount_happy_path(&server).await;
+
+        let content = PostContent {
+            text: "normal post".to_string(),
+            ai_generated: false,
+            ai_generated_note: Some("※ 付かないはず".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let container_req = requests
+            .iter()
+            .find(|r| r.url.path() == "/12345/threads")
+            .expect("コンテナ作成リクエスト");
+        let form = parse_form(&container_req.body);
+        assert!(!form.contains_key("is_made_with_ai"));
+        assert_eq!(form.get("text").map(String::as_str), Some("normal post"));
     }
 }

@@ -34,6 +34,8 @@ pub struct ConfigResponse {
     pub active_sns: Vec<String>,
     /// SNS アカウントの構造化一覧
     pub sns_accounts: Vec<SnsAccountInfo>,
+    /// 有効なAI生成ポスト注記テキスト
+    pub ai_generated_note: String,
 }
 
 /// `SnsConfig` からアカウント名を取り出す。未知種別は `None` を返す。
@@ -136,6 +138,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigRespon
         blog_name,
         active_sns,
         sns_accounts,
+        ai_generated_note: state.config.effective_ai_generated_note().to_string(),
     })
 }
 
@@ -151,6 +154,9 @@ pub struct ManualPostRequest {
     /// 添付メディアをセンシティブコンテンツとして扱うか（現状 Misskey のみ対応）
     #[serde(default)]
     pub sensitive: Option<bool>,
+    /// AI生成によるポストであることを明示するか
+    #[serde(default)]
+    pub ai_generated: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -180,6 +186,8 @@ pub async fn manual_post(
             media_paths: payload.media_paths,
             link_url: payload.link_url,
             sensitive: payload.sensitive.unwrap_or(false),
+            ai_generated: payload.ai_generated.unwrap_or(false),
+            ai_generated_note: state.config.ai_generated_note.clone(),
         };
 
         let mut results = Vec::new();
@@ -310,6 +318,7 @@ pub async fn manual_post(
             );
             post.link_url = payload.link_url.clone();
             post.sensitive = payload.sensitive.unwrap_or(false);
+            post.ai_generated = payload.ai_generated.unwrap_or(false);
 
             match state.store.create_post(post).await {
                 Ok(_) => {
@@ -410,6 +419,9 @@ pub struct UpdateScheduleRequest {
     pub status: String,
     pub media_files: Option<Vec<String>>,
     pub link_url: Option<String>,
+    /// AI生成によるポストであることを明示するか（省略時は既存値を維持）
+    #[serde(default)]
+    pub ai_generated: Option<bool>,
 }
 
 // PUT /api/schedules/:id
@@ -443,6 +455,9 @@ pub async fn update_schedule(
         post.media_files = media;
     }
     post.link_url = payload.link_url;
+    if let Some(ai_generated) = payload.ai_generated {
+        post.ai_generated = ai_generated;
+    }
     post.updated_at = chrono::Local::now();
 
     let updated = state.store.update_post(&id, post).await.map_err(|e| {
@@ -690,6 +705,8 @@ pub async fn post_now_schedule(
         media_paths: media_paths_opt,
         link_url: post.link_url.clone(),
         sensitive: post.sensitive,
+        ai_generated: post.ai_generated,
+        ai_generated_note: state.config.ai_generated_note.clone(),
     };
 
     let mut results = Vec::new();
@@ -1006,6 +1023,189 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["blog_name"], "Unknown Blog");
         assert_eq!(body["active_sns"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            body["ai_generated_note"],
+            crate::sns::models::DEFAULT_AI_GENERATED_NOTE
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_config_returns_custom_ai_generated_note() {
+        let app = setup_test_app_with_config(Some(SECRET.to_string()), |config| {
+            config.ai_generated_note = Some("※ カスタムAI注記".to_string());
+        });
+
+        let response = app
+            .router
+            .clone()
+            .oneshot(api_get("/api/config"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["ai_generated_note"], "※ カスタムAI注記");
+    }
+
+    #[tokio::test]
+    async fn test_manual_post_now_applies_ai_generated_note() {
+        use crate::config::SnsConfig;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(body_json(serde_json::json!({
+                "status": "Web即時\n\n※ Web AI注記"
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "url": "https://mstdn.example.com/@u/web-ai" }),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let app = setup_test_app_with_config(Some(SECRET.to_string()), move |config| {
+            config.ai_generated_note = Some("※ Web AI注記".to_string());
+            config.sns = vec![SnsConfig::Mastodon {
+                name: "mstdn-main".to_string(),
+                instance_url: uri,
+                access_token: "t".to_string(),
+            }];
+        });
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/post")
+            .header("X-Api-Key", SECRET)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": "Web即時",
+                    "targets": ["mstdn-main"],
+                    "schedule_type": "now",
+                    "ai_generated": true
+                })
+                .to_string(),
+            ))
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], true);
+    }
+
+    #[tokio::test]
+    async fn test_manual_post_schedule_update_and_post_now_ai_generated() {
+        use crate::config::SnsConfig;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(body_json(serde_json::json!({
+                "status": "予約本文変更後\n\n※ 予約AI注記"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "url": "https://mstdn.example.com/@u/sched-ai" }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let app = setup_test_app_with_config(Some(SECRET.to_string()), move |config| {
+            config.ai_generated_note = Some("※ 予約AI注記".to_string());
+            config.sns = vec![SnsConfig::Mastodon {
+                name: "mstdn-main".to_string(),
+                instance_url: uri,
+                access_token: "t".to_string(),
+            }];
+        });
+
+        // 1. ai_generated: true で予約作成
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/api/post")
+            .header("X-Api-Key", SECRET)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": "予約本文",
+                    "targets": ["mstdn-main"],
+                    "schedule_type": "custom",
+                    "scheduled_at": "2030-08-01T12:00:00+09:00",
+                    "ai_generated": true
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = app.router.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["success"], true);
+
+        let posts = app.state.store.get_all_posts().await.unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].ai_generated);
+        let id = posts[0].id.clone();
+
+        // 2. PUT で ai_generated を省略した場合は既存値(true)を維持
+        let put_keep_req = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/schedules/{id}"))
+            .header("X-Api-Key", SECRET)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "content": "予約本文変更後",
+                    "scheduled_at": "2030-08-01T12:00:00+09:00",
+                    "target_sns": ["mstdn-main"],
+                    "status": "予約済み"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = app.router.clone().oneshot(put_keep_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["ai_generated"], true);
+
+        // 3. post-now で ai_generated と注記が適用される
+        let post_now_req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/schedules/{id}/post-now"))
+            .header("X-Api-Key", SECRET)
+            .body(Body::empty())
+            .unwrap();
+        let res = app.router.clone().oneshot(post_now_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["success"], true);
+
+        // 4. PUT で ai_generated: false を明示すれば解除できる
+        let put_off_req = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/schedules/{id}"))
+            .header("X-Api-Key", SECRET)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "content": "解除テスト",
+                    "scheduled_at": "2030-08-01T12:00:00+09:00",
+                    "target_sns": ["mstdn-main"],
+                    "status": "予約済み",
+                    "ai_generated": false
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = app.router.clone().oneshot(put_off_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["ai_generated"], false);
     }
 
     /// 設定済みのブログ名とSNS一覧が返る。

@@ -114,6 +114,9 @@ impl SnsClient for MastodonClient {
         if let Some(link_url) = &content.link_url {
             post_text = format!("{} {}", post_text, link_url);
         }
+        // Mastodon API の POST /api/v1/statuses には投稿単位のAI生成/Botフラグが存在しない
+        // (bot はアカウント単位のプロパティ)。そのため文末注記で明示する。
+        let post_text = content.format_text_with_ai_note(&post_text);
         let mut payload = json!({
             "status": post_text,
         });
@@ -447,6 +450,94 @@ mod tests {
 
         let result = client_for(&server).post(&content).await.unwrap();
 
+        assert!(result.success);
+    }
+
+    /// ai_generated が有効な場合、文末に既定の注記が付与される。
+    #[tokio::test]
+    async fn test_post_appends_ai_generated_note() {
+        let server = MockServer::start().await;
+        let expected_status = format!("本文\n\n{}", crate::sns::models::DEFAULT_AI_GENERATED_NOTE);
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "status": expected_status
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "url": "https://mstdn.example.com/@u/ai1" }),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            ai_generated: true,
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+    }
+
+    /// link_url 併用時は URL の後ろに改行2つを挟んで注記が付き、カスタム注記も使える。
+    #[tokio::test]
+    async fn test_post_appends_custom_ai_note_after_link_url() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "status": "本文 https://example.com/a\n\n※ AI生成テスト"
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "url": "https://mstdn.example.com/@u/ai2" }),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "本文".to_string(),
+            link_url: Some("https://example.com/a".to_string()),
+            ai_generated: true,
+            ai_generated_note: Some("※ AI生成テスト".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
+        assert!(result.success);
+    }
+
+    /// ai_generated が無効な場合は注記を付与しない。
+    #[tokio::test]
+    async fn test_post_without_ai_flag_keeps_text_unchanged() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/statuses"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "status": "通常投稿"
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "url": "https://mstdn.example.com/@u/ai3" }),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "通常投稿".to_string(),
+            ai_generated: false,
+            ai_generated_note: Some("※ 付かないはず".to_string()),
+            ..Default::default()
+        };
+
+        let result = client_for(&server).post(&content).await.unwrap();
         assert!(result.success);
     }
 

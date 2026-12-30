@@ -495,6 +495,7 @@ mod tests {
     fn config_with(secret_key: Option<&str>, mcp_api_key: Option<&str>) -> Config {
         Config {
             announcement_text: None,
+            ai_generated_note: None,
             blog: None,
             sns: vec![],
             templates: HashMap::new(),

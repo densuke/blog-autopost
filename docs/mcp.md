@@ -253,6 +253,7 @@ curl -i -X POST http://localhost:8080/api/mcp \
 | `media` | string[] | 添付するローカル画像のパス。許可ディレクトリ配下のみ |
 | `link` | string | 添付するリンクURL |
 | `sensitive` | boolean | 添付をセンシティブとして扱う (現状 Misskey のみ有効) |
+| `ai_generated` | boolean | AI生成によるポストであることを明示する (文末に注記を付与し、対応SNSではAPIフラグも有効化) |
 
 `sns` にはアカウント名 (`mstdn-main`)、種別名 (`mastodon`)、表示ラベル (`Mastodon (mstdn-main)`) のいずれも指定できます。大文字小文字は区別しません。
 
@@ -269,6 +270,7 @@ curl -i -X POST http://localhost:8080/api/mcp \
 | `media` | string[] | 添付するローカル画像のパス。許可ディレクトリ配下のみ |
 | `link` | string | 添付するリンクURL |
 | `sensitive` | boolean | 添付をセンシティブとして扱う (現状 Misskey のみ有効) |
+| `ai_generated` | boolean | AI生成によるポストであることを明示する (文末に注記を付与し、対応SNSではAPIフラグも有効化) |
 
 `media` に渡したファイルは予約の時点で `data/uploads` へ複製されます。元のファイルを投稿時刻より前に消しても投稿できます。
 
@@ -302,6 +304,7 @@ curl -i -X POST http://localhost:8080/api/mcp \
 | `sns` | string | 変更後のSNS名 |
 | `status` | string | 変更後のステータス |
 | `link` | string | 変更後のリンクURL |
+| `ai_generated` | boolean | AI生成によるポストであることを明示する (省略時は既存値を維持) |
 
 ### `delete_schedule`
 
