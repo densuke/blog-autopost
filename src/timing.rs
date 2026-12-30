@@ -252,6 +252,7 @@ mod tests {
                 );
                 map
             }),
+            scheduled_posts: None,
             web_auth: None,
             mcp: None,
             extra: Default::default(),

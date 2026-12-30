@@ -77,21 +77,26 @@ pub fn terminal_statuses() -> Vec<String> {
     v
 }
 
-/// RFC3339 と Python isoformat の双方を受け付けて `DateTime<Local>` にする。
+/// RFC3339 とローカル日時表記を受け付けて `DateTime<Local>` にする。
 ///
 /// 受け付ける形式:
 /// 1. RFC3339（例 `2026-06-13T14:48:44.335374+09:00`）— 現行の正常系
 /// 2. `%Y-%m-%d %H:%M:%S%.f`（例 `2026-06-04 05:34:56.536170`）— Python isoformat
 /// 3. `%Y-%m-%d %H:%M:%S`（例 `2026-06-22 21:00:00`）— 秒未満なし
+/// 4. `%Y-%m-%d %H:%M`（例 `2026-06-22 21:00`）— 秒なし
 ///
-/// 2 と 3 はタイムゾーンを持たないため、**ローカルタイムゾーン**として解釈する。
+/// 2〜4 はタイムゾーンを持たないため、**ローカルタイムゾーン**として解釈する。
 /// Python 版はローカル時刻で書いていたため、この解釈が元の意図と一致する。
 pub fn parse_flexible_datetime(s: &str) -> Result<DateTime<Local>, String> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Local));
     }
 
-    for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
             return match Local.from_local_datetime(&naive) {
                 chrono::LocalResult::Single(dt) => Ok(dt),
@@ -106,7 +111,7 @@ pub fn parse_flexible_datetime(s: &str) -> Result<DateTime<Local>, String> {
     }
 
     Err(format!(
-        "日時として解釈できません（RFC3339 / 'YYYY-MM-DD HH:MM:SS[.ffffff]' のいずれでもない）: {s}"
+        "日時として解釈できません（RFC3339 / 'YYYY-MM-DD HH:MM[:SS[.ffffff]]' のいずれでもない）: {s}"
     ))
 }
 
@@ -124,6 +129,12 @@ mod tests {
     use super::*;
 
     // ---- 日時パース ----
+
+    #[test]
+    fn 秒なしのローカル日時も読める() {
+        let dt = parse_flexible_datetime("2026-06-22 21:05").expect("秒なし形式が読めるはず");
+        assert_eq!(dt.format("%Y-%m-%d %H:%M").to_string(), "2026-06-22 21:05");
+    }
 
     #[test]
     fn rfc3339_は従来どおり読める() {

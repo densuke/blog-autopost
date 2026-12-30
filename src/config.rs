@@ -21,12 +21,43 @@ pub struct Config {
     pub default_allowed_timings: Option<AllowedTimings>,
     pub allowed_timings_tolerance_minutes: Option<i64>,
     pub allowed_timings: Option<AllowedTimingsBySns>,
+    /// 予約投稿の保持期間などの設定。節そのものを省略できる。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_posts: Option<ScheduledPostsConfig>,
     pub web_auth: Option<WebAuthConfig>,
     /// MCP サーバ機能の設定。節そのものを省略できる。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpConfig>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_yaml::Value>,
+}
+
+/// 予約投稿の保持期間などの設定。
+///
+/// 追加するフィールドには必ず `skip_serializing_if` を付けること。
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Default)]
+pub struct ScheduledPostsConfig {
+    /// 投稿済みジョブを保持する時間（時間単位）。未指定時は 24.0 時間。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_retention_hours: Option<f64>,
+}
+
+impl Config {
+    /// 実際に使う投稿タイミングの許容誤差（分）を返す。未指定時は 5 分。
+    pub fn effective_tolerance_minutes(&self) -> i64 {
+        self.allowed_timings_tolerance_minutes.unwrap_or(5).max(0)
+    }
+
+    /// 実際に使う完了済み予約の保持期間（時間）を返す。
+    ///
+    /// 未指定・非有限値・0 以下は既定値の 24.0 時間として扱う。
+    pub fn effective_completed_retention_hours(&self) -> f64 {
+        self.scheduled_posts
+            .as_ref()
+            .and_then(|s| s.completed_retention_hours)
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(24.0)
+    }
 }
 
 /// MCP サーバ機能の設定。
@@ -251,6 +282,11 @@ web_auth:
 
         assert!(!written.contains("mcp"), "実際の内容: {}", written);
         assert!(
+            !written.contains("scheduled_posts"),
+            "実際の内容: {}",
+            written
+        );
+        assert!(
             !written.contains("session_ttl_hours"),
             "実際の内容: {}",
             written
@@ -376,5 +412,26 @@ allowed_timings:
                 vec!["08:00".to_string(), "17:00".to_string()]
             )]
         );
+    }
+
+    #[test]
+    fn effective_tolerance_and_retention_defaults_and_overrides() {
+        let minimal = parse_config("sns: []\n").unwrap();
+        assert_eq!(minimal.effective_tolerance_minutes(), 5);
+        assert_eq!(minimal.effective_completed_retention_hours(), 24.0);
+
+        let negative = parse_config(
+            "allowed_timings_tolerance_minutes: -3\nscheduled_posts:\n  completed_retention_hours: 0\n",
+        )
+        .unwrap();
+        assert_eq!(negative.effective_tolerance_minutes(), 0);
+        assert_eq!(negative.effective_completed_retention_hours(), 24.0);
+
+        let custom = parse_config(
+            "allowed_timings_tolerance_minutes: 10\nscheduled_posts:\n  completed_retention_hours: 12.5\n",
+        )
+        .unwrap();
+        assert_eq!(custom.effective_tolerance_minutes(), 10);
+        assert_eq!(custom.effective_completed_retention_hours(), 12.5);
     }
 }

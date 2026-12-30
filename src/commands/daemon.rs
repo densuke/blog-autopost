@@ -58,6 +58,7 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
     // dataディレクトリが無ければ作成する
     std::fs::create_dir_all("data").ok();
 
+    let retention_hours = config_data.effective_completed_retention_hours();
     let runner = std::sync::Arc::new(runner::Runner::new(
         fetcher,
         store,
@@ -74,11 +75,10 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
     let scheduled_store = std::sync::Arc::new(scheduled::JsonScheduledPostStore::new(
         "data/scheduled_posts.json",
     ));
-    let executor = std::sync::Arc::new(scheduled::ScheduledPostExecutor::new(
-        scheduled_store,
-        sns_clients,
-        dry_run,
-    ));
+    let executor = std::sync::Arc::new(
+        scheduled::ScheduledPostExecutor::new(scheduled_store, sns_clients, dry_run)
+            .with_retention_hours(retention_hours),
+    );
 
     let mut sched = tokio_cron_scheduler::JobScheduler::new().await?;
 

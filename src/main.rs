@@ -40,6 +40,7 @@ async fn main() -> anyhow::Result<()> {
         default_allowed_timings: None,
         allowed_timings_tolerance_minutes: None,
         allowed_timings: None,
+        scheduled_posts: None,
         web_auth: None,
         mcp: None,
         extra: Default::default(),

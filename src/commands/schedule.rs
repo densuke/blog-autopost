@@ -1,4 +1,4 @@
-use blog_autopost_rs::config::{self, Config};
+use blog_autopost_rs::config::Config;
 use blog_autopost_rs::{scheduled, timing};
 
 use crate::cli::ScheduleAction;
@@ -9,9 +9,20 @@ const DEFAULT_STORE_PATH: &str = "data/scheduled_posts.json";
 const DEFAULT_UPLOADS_DIR: &str = "data/uploads";
 
 /// `schedule` サブコマンド（一覧・追加・削除・変更）を処理する。
-pub async fn run(action: ScheduleAction, config_data: &Config) -> anyhow::Result<()> {
+pub async fn run(
+    action: ScheduleAction,
+    config_data: &Config,
+    sensitive: bool,
+) -> anyhow::Result<()> {
     std::fs::create_dir_all("data").ok();
-    run_with_paths(action, config_data, DEFAULT_STORE_PATH, DEFAULT_UPLOADS_DIR).await
+    run_with_paths(
+        action,
+        config_data,
+        sensitive,
+        DEFAULT_STORE_PATH,
+        DEFAULT_UPLOADS_DIR,
+    )
+    .await
 }
 
 /// 保存先を指定して `schedule` サブコマンドを処理する。
@@ -21,6 +32,7 @@ pub async fn run(action: ScheduleAction, config_data: &Config) -> anyhow::Result
 async fn run_with_paths(
     action: ScheduleAction,
     config_data: &Config,
+    sensitive: bool,
     store_path: &str,
     uploads_dir: &str,
 ) -> anyhow::Result<()> {
@@ -31,7 +43,8 @@ async fn run_with_paths(
             let posts = scheduled_store.get_all_posts().await?;
             let mut filtered_posts = posts;
             if let Some(status_filter) = status {
-                filtered_posts.retain(|p| p.status == status_filter);
+                let target = scheduled::compat::normalize_status(&status_filter);
+                filtered_posts.retain(|p| scheduled::compat::normalize_status(&p.status) == target);
             }
 
             // 予定時間順にソート
@@ -77,20 +90,15 @@ async fn run_with_paths(
                     }
                 }
             } else {
-                // 省略時は config.yml 内の全 SNS を取得
-                for sns_conf in &config_data.sns {
-                    let name = match sns_conf {
-                        config::SnsConfig::Mastodon { name, .. } => name,
-                        config::SnsConfig::Misskey { name, .. } => name,
-                        config::SnsConfig::Bluesky { name, .. } => name,
-                        config::SnsConfig::Facebook { name, .. } => name,
-                        config::SnsConfig::X { name, .. } => name,
-                        config::SnsConfig::Threads { name, .. } => name,
-                        config::SnsConfig::Tumblr { name, .. } => name,
-                        _ => continue,
-                    };
-                    target_sns.push(name.clone());
-                }
+                // 省略時は投稿可能な種別のみを対象にする（Tumblr 等の未対応種別を除外）
+                target_sns = config_data
+                    .sns
+                    .iter()
+                    .filter(|s| blog_autopost_rs::sns::is_postable_type(s))
+                    .filter_map(|s| {
+                        blog_autopost_rs::web::routes::sns_account_name(s).map(|n| n.to_string())
+                    })
+                    .collect();
             }
 
             if target_sns.is_empty() {
@@ -117,19 +125,7 @@ async fn run_with_paths(
                         .and_then(|f| f.to_str())
                         .unwrap_or("image.png");
 
-                    let sanitized_name: String = file_name
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                                c
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect();
-
-                    let timestamp = chrono::Utc::now().timestamp_micros();
-                    let unique_name = format!("{}_{}", timestamp, sanitized_name);
+                    let unique_name = blog_autopost_rs::web::media::unique_file_name(file_name);
                     let save_path = format!("{}/{}", uploads_dir, unique_name);
 
                     if let Err(e) = std::fs::copy(file_path, &save_path) {
@@ -145,10 +141,13 @@ async fn run_with_paths(
             }
 
             // 時刻の決定
-            use chrono::TimeZone;
             let scheduled_time = if auto_slot {
                 let timing_manager = timing::TimingManager::new(config_data);
-                let finder = timing::SlotFinder::new(&timing_manager, &scheduled_store, 5);
+                let finder = timing::SlotFinder::new(
+                    &timing_manager,
+                    &scheduled_store,
+                    config_data.effective_tolerance_minutes(),
+                );
 
                 let mut created_posts = Vec::new();
                 for sns_name in &target_sns {
@@ -161,6 +160,7 @@ async fn run_with_paths(
                                 vec![sns_name.clone()],
                             );
                             post.link_url = link.clone();
+                            post.sensitive = sensitive;
                             let created = scheduled_store.create_post(post).await?;
                             created_posts.push(created);
                         }
@@ -192,21 +192,12 @@ async fn run_with_paths(
                 }
                 return Ok(());
             } else if let Some(at_str) = at {
-                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&at_str) {
-                    dt.with_timezone(&chrono::Local)
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(&at_str, "%Y-%m-%d %H:%M:%S")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(&at_str, "%Y-%m-%d %H:%M")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else {
-                    println!(
-                        "Error: Invalid datetime format. Use RFC3339 (e.g., 2026-06-20T15:00:00+09:00) or 'YYYY-MM-DD HH:MM:SS'"
-                    );
-                    return Ok(());
+                match scheduled::compat::parse_flexible_datetime(&at_str) {
+                    Ok(dt) => dt,
+                    Err(e) => {
+                        println!("Error: {e}");
+                        return Ok(());
+                    }
                 }
             } else {
                 println!("Error: Either --at or --auto-slot must be specified.");
@@ -216,6 +207,7 @@ async fn run_with_paths(
             let mut post =
                 scheduled::ScheduledPost::new(text, scheduled_time, processed_media, target_sns);
             post.link_url = link;
+            post.sensitive = sensitive;
 
             let created = scheduled_store.create_post(post).await?;
             println!("Successfully scheduled post:");
@@ -251,23 +243,13 @@ async fn run_with_paths(
             if let Some(t) = text {
                 post.content = t;
             }
-            use chrono::TimeZone;
             if let Some(at_str) = at {
-                let parsed_time = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&at_str) {
-                    dt.with_timezone(&chrono::Local)
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(&at_str, "%Y-%m-%d %H:%M:%S")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else if let Ok(dt) =
-                    chrono::NaiveDateTime::parse_from_str(&at_str, "%Y-%m-%d %H:%M")
-                {
-                    chrono::Local.from_local_datetime(&dt).unwrap()
-                } else {
-                    println!(
-                        "Error: Invalid datetime format. Use RFC3339 or 'YYYY-MM-DD HH:MM:SS'"
-                    );
-                    return Ok(());
+                let parsed_time = match scheduled::compat::parse_flexible_datetime(&at_str) {
+                    Ok(dt) => dt,
+                    Err(e) => {
+                        println!("Error: {e}");
+                        return Ok(());
+                    }
                 };
                 post.scheduled_at = parsed_time;
             }
@@ -354,7 +336,7 @@ mod tests {
         }
 
         async fn run(&self, action: ScheduleAction, config: &Config) -> anyhow::Result<()> {
-            run_with_paths(action, config, &self.store_path, &self.uploads_dir).await
+            run_with_paths(action, config, false, &self.store_path, &self.uploads_dir).await
         }
 
         async fn all_posts(&self) -> Vec<scheduled::ScheduledPost> {
@@ -387,6 +369,7 @@ mod tests {
             default_allowed_timings: None,
             allowed_timings_tolerance_minutes: None,
             allowed_timings: None,
+            scheduled_posts: None,
             web_auth: None,
             mcp: None,
             extra: HashMap::new(),
@@ -487,6 +470,36 @@ mod tests {
         let posts = env.all_posts().await;
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].target_sns, vec!["mstdn-main", "misskey-main"]);
+    }
+
+    /// SNS 省略時は未対応の Tumblr を自動予約対象に含めず、sensitive も反映される。
+    #[tokio::test]
+    async fn test_add_without_sns_excludes_tumblr_and_propagates_sensitive() {
+        let env = TestEnv::new();
+        let mut config = config_with_sns();
+        config.sns.push(SnsConfig::Tumblr {
+            name: "tumblr-main".to_string(),
+            consumer_key: "ck".to_string(),
+            consumer_secret: "cs".to_string(),
+            oauth_token: "ot".to_string(),
+            oauth_secret: "os".to_string(),
+            blog_identifier: "b".to_string(),
+        });
+
+        run_with_paths(
+            add_action("センシティブ", Some("2026-08-01T12:00:00+09:00"), None),
+            &config,
+            true,
+            &env.store_path,
+            &env.uploads_dir,
+        )
+        .await
+        .unwrap();
+
+        let posts = env.all_posts().await;
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].target_sns, vec!["mstdn-main", "misskey-main"]);
+        assert!(posts[0].sensitive);
     }
 
     /// カンマ区切りで複数SNSを指定できる。空要素は無視される。

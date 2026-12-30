@@ -2,7 +2,11 @@ use crate::scheduled::models::ScheduledPost;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Local};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
+
+/// 一時ファイル名に使う連番。同一プロセス内の多重書き出しでも衝突させない。
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct JsonScheduledPostStore {
     file_path: PathBuf,
@@ -17,25 +21,69 @@ impl JsonScheduledPostStore {
         }
     }
 
-    // 内部用ヘルパー：ファイルを読み込む（プロセス間共有ロック）
+    /// プロセス間ロック専用ファイルのパスを返す。
+    ///
+    /// データ本体を直接 `truncate(true)` で開くとロック取得前に内容を消して
+    /// しまうため、専用ファイル上で排他制御し、本体は一時ファイルから rename で
+    /// 原子的に差し替える。
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self
+            .file_path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| std::ffi::OsString::from("scheduled_posts.json"));
+        name.push(".lock");
+        match self.file_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+            _ => PathBuf::from(name),
+        }
+    }
+
+    /// 原子的な置き換えに使う一時ファイルのパスを返す。
+    fn tmp_path(&self) -> PathBuf {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut name = self
+            .file_path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| std::ffi::OsString::from("scheduled_posts.json"));
+        name.push(format!(".tmp.{}.{}", std::process::id(), seq));
+        match self.file_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+            _ => PathBuf::from(name),
+        }
+    }
+
+    fn open_lock_file(&self) -> Result<std::fs::File> {
+        if let Some(parent) = self.file_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.lock_path())
+            .context("Failed to open scheduled posts lock file")
+    }
+
+    // 内部用ヘルパー：ファイルを読み込む（ロックファイル上でプロセス間共有ロック）
     fn read_all_unlocked(&self) -> Result<Vec<ScheduledPost>> {
         if !self.file_path.exists() {
             return Ok(Vec::new());
         }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .open(&self.file_path)
-            .context("Failed to open scheduled posts file for reading")?;
-
-        let lock = fd_lock::RwLock::new(file);
-        let read_guard = lock
+        let lock_file = self.open_lock_file()?;
+        let lock = fd_lock::RwLock::new(lock_file);
+        let _read_guard = lock
             .read()
             .context("Failed to acquire read lock on scheduled posts file")?;
 
-        use std::io::Read;
-        let mut content = String::new();
-        (&*read_guard)
-            .read_to_string(&mut content)
+        if !self.file_path.exists() {
+            return Ok(Vec::new());
+        }
+        let content = std::fs::read_to_string(&self.file_path)
             .context("Failed to read scheduled posts file content")?;
 
         if content.trim().is_empty() {
@@ -46,33 +94,40 @@ impl JsonScheduledPostStore {
         Ok(posts)
     }
 
-    // 内部用ヘルパー：ファイルに書き込む（プロセス間排他ロック）
+    // 内部用ヘルパー：ファイルに書き込む（ロックファイル上で排他ロック＋原子的リネーム）
     fn write_all_unlocked(&self, posts: &[ScheduledPost]) -> Result<()> {
-        if let Some(parent) = self.file_path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&self.file_path)
-            .context("Failed to open scheduled posts file for writing")?;
-
-        let mut lock = fd_lock::RwLock::new(file);
-        let mut write_guard = lock
+        let lock_file = self.open_lock_file()?;
+        let mut lock = fd_lock::RwLock::new(lock_file);
+        let _write_guard = lock
             .write()
             .context("Failed to acquire write lock on scheduled posts file")?;
 
         let content = serde_json::to_string_pretty(posts)
             .context("Failed to serialize scheduled posts to JSON")?;
 
-        use std::io::Write;
-        write_guard
-            .write_all(content.as_bytes())
-            .context("Failed to write scheduled posts file content")?;
-        write_guard
-            .flush()
-            .context("Failed to flush scheduled posts file")?;
+        let tmp_path = self.tmp_path();
+        {
+            use std::io::Write;
+            let mut tmp = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp_path)
+                .context("Failed to open temporary scheduled posts file for writing")?;
+            if let Err(e) = tmp
+                .write_all(content.as_bytes())
+                .and_then(|_| tmp.flush())
+                .and_then(|_| tmp.sync_all())
+            {
+                drop(tmp);
+                std::fs::remove_file(&tmp_path).ok();
+                return Err(e).context("Failed to write temporary scheduled posts file");
+            }
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, &self.file_path) {
+            std::fs::remove_file(&tmp_path).ok();
+            return Err(e).context("Failed to replace scheduled posts file");
+        }
         Ok(())
     }
 
@@ -285,5 +340,40 @@ mod tests {
         let remaining = store.get_all_posts().await.unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].content, "新しい投稿");
+    }
+
+    #[tokio::test]
+    async fn test_atomic_write_leaves_no_tmp_and_no_trailing_garbage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scheduled_posts.json");
+        let store = JsonScheduledPostStore::new(&path);
+
+        let p1 = ScheduledPost::new(
+            "非常に長い本文".repeat(100),
+            Local::now(),
+            vec![],
+            vec!["x-main".to_string()],
+        );
+        store.create_post(p1.clone()).await.unwrap();
+
+        let mut short = p1.clone();
+        short.content = "短".to_string();
+        store.update_post(&p1.id, short).await.unwrap();
+
+        let loaded = store.get_all_posts().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "短");
+
+        // 一時ファイルが残っていないこと
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            entries.iter().all(|n| !n.contains(".tmp.")),
+            "一時ファイルが残っている: {:?}",
+            entries
+        );
     }
 }

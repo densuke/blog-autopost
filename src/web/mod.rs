@@ -172,11 +172,14 @@ pub async fn start_server(config: Config, config_path: String, port: u16) -> any
     let sns_clients = crate::sns::build_clients_from_config(&config);
 
     // 予約投稿のバックグラウンド実行ループを起動 (30秒間隔)
-    let executor = Arc::new(ScheduledPostExecutor::new(
-        store.clone(),
-        sns_clients,
-        false, // dry_run
-    ));
+    let executor = Arc::new(
+        ScheduledPostExecutor::new(
+            store.clone(),
+            sns_clients,
+            false, // dry_run
+        )
+        .with_retention_hours(config.effective_completed_retention_hours()),
+    );
 
     let executor_clone = executor.clone();
     tokio::spawn(async move {
@@ -535,6 +538,7 @@ mod tests {
             default_allowed_timings: None,
             allowed_timings_tolerance_minutes: None,
             allowed_timings: None,
+            scheduled_posts: None,
             web_auth: Some(WebAuthConfig {
                 username: TEST_USERNAME.to_string(),
                 // テストの実行時間を抑えるためコストを最低にしてハッシュ化する

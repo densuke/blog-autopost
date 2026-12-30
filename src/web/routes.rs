@@ -224,7 +224,11 @@ pub async fn manual_post(
             });
         }
 
-        let finder = SlotFinder::new(&state.timing_manager, &state.store, 5);
+        let finder = SlotFinder::new(
+            &state.timing_manager,
+            &state.store,
+            state.config.effective_tolerance_minutes(),
+        );
         let mut results = Vec::new();
         let mut all_success = true;
 
@@ -348,7 +352,11 @@ pub(crate) async fn collect_next_slots(
 ) -> anyhow::Result<Vec<(String, Option<chrono::DateTime<chrono::Local>>)>> {
     use crate::timing::SlotFinder;
 
-    let finder = SlotFinder::new(&state.timing_manager, &state.store, 5);
+    let finder = SlotFinder::new(
+        &state.timing_manager,
+        &state.store,
+        state.config.effective_tolerance_minutes(),
+    );
     let mut slots = Vec::new();
 
     for sns_conf in &state.config.sns {
