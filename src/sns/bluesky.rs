@@ -291,6 +291,10 @@ impl SnsClient for BlueskyClient {
     fn max_characters(&self) -> usize {
         300
     }
+
+    fn embeds_link_separately(&self) -> bool {
+        true
+    }
 }
 
 struct OgpMetadata {

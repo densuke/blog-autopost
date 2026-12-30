@@ -247,6 +247,10 @@ impl SnsClient for FacebookClient {
         // Facebookの投稿本文の上限（概ね63,206文字）
         63_206
     }
+
+    fn embeds_link_separately(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

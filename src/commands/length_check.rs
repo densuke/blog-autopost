@@ -27,8 +27,8 @@ impl std::fmt::Display for LengthError {
 ///
 /// URLの数え方はSNSごとに異なる。X と Mastodon は t.co 相当の短縮を前提に
 /// URLを一律23文字として数えるため、`url_char_weight` を通して計算する。
-/// Bluesky はリンクをリンクカードとして添付し本文に含めないため、
-/// リンクの分を加算しない。
+/// リンクを別フィールド（リンクカード等）として送る SNS（Bluesky / Facebook /
+/// Threads）は、`embeds_link_separately()` が `true` を返すためリンクの分を加算しない。
 ///
 /// # Arguments
 ///
@@ -42,10 +42,9 @@ impl std::fmt::Display for LengthError {
 pub fn calculate_length(client: &dyn SnsClient, text: &str, link: Option<&str>) -> usize {
     let mut length = text.chars().count();
 
-    // Bluesky はリンクカードとして添付するため本文の文字数に含めない
-    let is_link_card_sns = client.name() == "bluesky";
-
-    if !is_link_card_sns && let Some(l) = link {
+    if !client.embeds_link_separately()
+        && let Some(l) = link
+    {
         // 本文とURLの間の半角スペース1文字分を加える
         length += 1 + client.url_char_weight(l);
     }
@@ -82,6 +81,7 @@ mod tests {
         account: String,
         max: usize,
         url_weight: Option<usize>,
+        separate_link: bool,
     }
 
     impl StubClient {
@@ -91,7 +91,13 @@ mod tests {
                 account: format!("{}-account", name),
                 max,
                 url_weight,
+                separate_link: false,
             }
+        }
+
+        fn with_separate_link(mut self) -> Self {
+            self.separate_link = true;
+            self
         }
     }
 
@@ -115,6 +121,10 @@ mod tests {
 
         fn url_char_weight(&self, url: &str) -> usize {
             self.url_weight.unwrap_or_else(|| url.chars().count())
+        }
+
+        fn embeds_link_separately(&self) -> bool {
+            self.separate_link
         }
     }
 
@@ -154,15 +164,48 @@ mod tests {
         assert_eq!(calculate_length(&client, "あいうえお", Some(url)), 25);
     }
 
-    /// Bluesky はリンクを本文に含めないため、リンク分を加算しない。
+    /// リンクを別フィールドで送るSNSでは、リンク分を加算しない。
     #[test]
     fn test_calculate_length_bluesky_excludes_link() {
-        let client = StubClient::new("bluesky", 300, None);
+        let client = StubClient::new("bluesky", 300, None).with_separate_link();
 
         assert_eq!(
             calculate_length(&client, "あいうえお", Some("https://example.com")),
             5
         );
+    }
+
+    /// 実際のBluesky / Facebook / Threadsクライアントもリンクを別扱いし、
+    /// X / Mastodon / Misskeyは本文に含めて数える。
+    #[test]
+    fn test_real_clients_link_embedding_policy() {
+        use blog_autopost_rs::sns::{
+            bluesky::BlueskyClient, facebook::FacebookClient, mastodon::MastodonClient,
+            misskey::MisskeyClient, threads::ThreadsClient, x::XClient,
+        };
+
+        let url = Some("https://example.com/article");
+        let bsky = BlueskyClient::new("u".into(), "p".into(), "bsky".into()).unwrap();
+        let fb = FacebookClient::new("1".into(), "t".into(), "fb".into()).unwrap();
+        let th = ThreadsClient::new("1".into(), "t".into(), "th".into()).unwrap();
+        let x = XClient::new("a".into(), "b".into(), "c".into(), "d".into(), "x".into()).unwrap();
+        let mstdn = MastodonClient::new("https://mstdn.example.com".into(), "t".into(), "m".into())
+            .unwrap();
+        let misskey = MisskeyClient::new(
+            "https://misskey.example.com".into(),
+            "t".into(),
+            "mk".into(),
+        )
+        .unwrap();
+
+        assert_eq!(calculate_length(&bsky, "あいうえお", url), 5);
+        assert_eq!(calculate_length(&fb, "あいうえお", url), 5);
+        assert_eq!(calculate_length(&th, "あいうえお", url), 5);
+        // X / Mastodon はスペース1 + URL23文字
+        assert_eq!(calculate_length(&x, "あいうえお", url), 29);
+        assert_eq!(calculate_length(&mstdn, "あいうえお", url), 29);
+        // Misskey はスペース1 + 実URL長(27)
+        assert_eq!(calculate_length(&misskey, "あいうえお", url), 33);
     }
 
     #[test]

@@ -11,11 +11,6 @@ use std::sync::Arc;
 use super::AppState;
 use crate::config::SnsConfig;
 use crate::sns::models::{PostContent, PostResult};
-use crate::sns::traits::SnsClient;
-use crate::sns::{
-    bluesky::BlueskyClient, facebook::FacebookClient, mastodon::MastodonClient,
-    misskey::MisskeyClient, x::XClient,
-};
 
 /// Web UI へ返す SNS アカウント1件分の情報。
 ///
@@ -652,91 +647,8 @@ pub async fn post_now_schedule(
         return Err(StatusCode::NOT_FOUND);
     };
 
-    let mut sns_clients: Vec<Box<dyn SnsClient + Send + Sync>> = Vec::new();
-    for sns_conf in &state.config.sns {
-        let name = match sns_conf {
-            SnsConfig::Mastodon { name, .. } => name,
-            SnsConfig::Misskey { name, .. } => name,
-            SnsConfig::Bluesky { name, .. } => name,
-            SnsConfig::Facebook { name, .. } => name,
-            SnsConfig::X { name, .. } => name,
-            _ => continue,
-        };
-
-        if post.target_sns.contains(name) {
-            match sns_conf {
-                SnsConfig::Mastodon {
-                    instance_url,
-                    access_token,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) = MastodonClient::new(
-                        instance_url.clone(),
-                        access_token.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Misskey {
-                    instance_url,
-                    access_token,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) =
-                        MisskeyClient::new(instance_url.clone(), access_token.clone(), name.clone())
-                    {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Bluesky {
-                    identifier,
-                    password,
-                    name,
-                    ..
-                } => {
-                    if let Ok(client) =
-                        BlueskyClient::new(identifier.clone(), password.clone(), name.clone())
-                    {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::Facebook {
-                    page_id,
-                    page_access_token,
-                    name,
-                } => {
-                    if let Ok(client) = FacebookClient::new(
-                        page_id.clone(),
-                        page_access_token.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                SnsConfig::X {
-                    consumer_key,
-                    consumer_secret,
-                    access_token,
-                    access_token_secret,
-                    name,
-                } => {
-                    if let Ok(client) = XClient::new(
-                        consumer_key.clone(),
-                        consumer_secret.clone(),
-                        access_token.clone(),
-                        access_token_secret.clone(),
-                        name.clone(),
-                    ) {
-                        sns_clients.push(Box::new(client));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let (sns_clients, _unsupported) =
+        crate::sns::build_selected_clients(&state.config, Some(&post.target_sns));
 
     let mut image_url = None;
     let mut media_paths = Vec::new();
@@ -765,6 +677,39 @@ pub async fn post_now_schedule(
 
     let mut results = Vec::new();
     let mut failed_sns = Vec::new();
+
+    if post.target_sns.is_empty() {
+        let err = "No target SNS specified".to_string();
+        failed_sns.push(("target".to_string(), err.clone()));
+        results.push(PostResult {
+            success: false,
+            post_id: None,
+            error_message: Some(err),
+        });
+    } else {
+        // 指定されたのにクライアントを構築できなかったターゲット（未設定・未対応・初期化失敗）を
+        // サイレントに成功扱いせず失敗として記録する。
+        for target in &post.target_sns {
+            let trimmed = target.trim();
+            let resolved_name = resolve_sns_name(&state.config.sns, trimmed);
+            let matched = sns_clients.iter().any(|c| {
+                resolved_name
+                    .as_deref()
+                    .is_some_and(|n| c.account_name().eq_ignore_ascii_case(n))
+                    || c.account_name().eq_ignore_ascii_case(trimmed)
+                    || c.name().eq_ignore_ascii_case(trimmed)
+            });
+            if !matched {
+                let err = format!("SnsClient not found or unsupported for target: {}", target);
+                failed_sns.push((target.clone(), err.clone()));
+                results.push(PostResult {
+                    success: false,
+                    post_id: None,
+                    error_message: Some(err),
+                });
+            }
+        }
+    }
 
     for client in sns_clients {
         let target_name = client.account_name().to_string();
@@ -2500,6 +2445,64 @@ mod tests {
         let response = app.router.clone().oneshot(request).await.unwrap();
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// 存在しないターゲット宛ての予約を即時投稿すると、サイレント成功にせず失敗にする。
+    #[tokio::test]
+    async fn test_post_now_schedule_missing_target_fails() {
+        let app = app_with_auth();
+        let post = ScheduledPost::new(
+            "未設定ターゲット".to_string(),
+            chrono::Local::now() + chrono::Duration::hours(1),
+            vec![],
+            vec!["no-such-sns".to_string()],
+        );
+        let id = app.state.store.create_post(post).await.unwrap().id;
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/schedules/{}/post-now", id))
+            .header("X-Api-Key", SECRET)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["results"][0]["success"], false);
+
+        let updated = app.state.store.get_post_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(updated.status, "失敗");
+        assert!(updated.error_message.is_some());
+    }
+
+    /// ターゲットが空の予約を即時投稿すると失敗にする。
+    #[tokio::test]
+    async fn test_post_now_schedule_empty_targets_fails() {
+        let app = app_with_auth();
+        let post = ScheduledPost::new(
+            "ターゲット空".to_string(),
+            chrono::Local::now() + chrono::Duration::hours(1),
+            vec![],
+            vec![],
+        );
+        let id = app.state.store.create_post(post).await.unwrap().id;
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/schedules/{}/post-now", id))
+            .header("X-Api-Key", SECRET)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], false);
+
+        let updated = app.state.store.get_post_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(updated.status, "失敗");
     }
 
     // --- POST /api/schedules/{id}/requeue ---（Agy #412）
