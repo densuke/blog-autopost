@@ -125,6 +125,14 @@
                 </div>
 
                 <div class="form-control mt-4">
+                    <label class="label cursor-pointer justify-start gap-3">
+                        <input type="checkbox" id="ai-generated-flag" class="checkbox checkbox-info checkbox-sm" />
+                        <span class="label-text text-slate-300 font-semibold">AI生成によるポストとして明示する</span>
+                    </label>
+                    <span id="ai-generated-hint" class="text-xs text-slate-500 ml-1">有効にすると文末に「※ このポストはAIによる自動生成ポストです」を付与し、対応SNS（Threads・X）ではAI生成フラグも有効にします。</span>
+                </div>
+
+                <div class="form-control mt-4">
                     <label class="label">
                         <span class="label-text text-slate-300">Schedule</span>
                     </label>
@@ -255,6 +263,13 @@
                 </div>
             </div>
             
+            <div class="form-control mb-4">
+                <label class="label cursor-pointer justify-start gap-3">
+                    <input type="checkbox" id="edit-ai-generated-flag" class="checkbox checkbox-info checkbox-sm" />
+                    <span class="label-text text-slate-300 font-semibold">AI生成によるポストとして明示する</span>
+                </label>
+            </div>
+            
             <div class="form-control mb-6">
                 <label class="label">
                     <span class="label-text text-slate-300">Status</span>
@@ -352,6 +367,13 @@
                 const data = await res.json();
 
                 document.getElementById('blog-name').textContent = data.blog_name;
+
+                if (data.ai_generated_note) {
+                    const hint = document.getElementById('ai-generated-hint');
+                    if (hint) {
+                        hint.textContent = `有効にすると文末に「${data.ai_generated_note}」を付与し、対応SNS（Threads・X）ではAI生成フラグも有効にします。`;
+                    }
+                }
 
                 // 旧形式 (active_sns のみ) のレスポンスでも動くようにしておく
                 snsAccounts = Array.isArray(data.sns_accounts) && data.sns_accounts.length > 0
@@ -625,6 +647,7 @@
             const checkedTargets = Array.from(document.querySelectorAll('input[name="sns-target"]:checked')).map(el => el.value);
             const scheduleType = document.querySelector('input[name="schedule-type"]:checked').value;
             const sensitive = document.getElementById('sensitive-flag').checked;
+            const aiGenerated = document.getElementById('ai-generated-flag').checked;
             let scheduledAt = null;
 
             if (!text) {
@@ -681,7 +704,8 @@
                         targets: checkedTargets,
                         schedule_type: scheduleType,
                         scheduled_at: scheduledAt,
-                        sensitive: sensitive
+                        sensitive: sensitive,
+                        ai_generated: aiGenerated
                     })
                 });
 
@@ -775,7 +799,7 @@
                             : 'title="送信に失敗しました"';
                     }
                     
-                    const statusBadge = `<span class="badge ${statusClass} badge-sm font-semibold" ${statusTitle} style="cursor: ${post.status === '失敗' ? 'help' : 'default'}">${statusIcon}${post.status}</span>`;
+                    const statusBadge = `<span class="badge ${statusClass} badge-sm font-semibold" ${statusTitle} style="cursor: ${post.status === '失敗' ? 'help' : 'default'}">${statusIcon}${post.status}</span>${post.ai_generated ? '<span class="badge badge-info badge-outline badge-xs ml-1" title="AI生成ポストとして明示">AI</span>' : ''}`;
                     
                     // 本文プレビュー
                     const contentPreview = post.content.length > 50 
@@ -1018,6 +1042,7 @@
             document.getElementById('edit-post-text').value = post.content;
             document.getElementById('edit-status').value = post.status;
             document.getElementById('edit-link-url').value = post.link_url || '';
+            document.getElementById('edit-ai-generated-flag').checked = Boolean(post.ai_generated);
             
             // ISO-8601 時刻を YYYY-MM-DDTHH:MM に変換する (ローカルタイム基準)
             const dt = new Date(post.scheduled_at);
@@ -1067,6 +1092,7 @@
             const checkedTargets = Array.from(document.querySelectorAll('input[name="edit-sns-target"]:checked')).map(el => el.value);
             
             const linkUrl = document.getElementById('edit-link-url').value.trim();
+            const aiGenerated = document.getElementById('edit-ai-generated-flag').checked;
             const post = schedulesData.find(p => p.id === id);
             const initialMedia = post ? post.media_files : [];
 
@@ -1095,7 +1121,8 @@
                         target_sns: checkedTargets,
                         status: status,
                         media_files: initialMedia,
-                        link_url: linkUrl === "" ? null : linkUrl
+                        link_url: linkUrl === "" ? null : linkUrl,
+                        ai_generated: aiGenerated
                     })
                 });
                 

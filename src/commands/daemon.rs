@@ -51,27 +51,31 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
     // dataディレクトリが無ければ作成する
     std::fs::create_dir_all("data").ok();
 
-    let runner = std::sync::Arc::new(runner::Runner::new(
-        fetcher,
-        store,
-        text_optimizer,
-        image_extractor,
-        sns_clients.clone(),
-        config_data,
-        dry_run,
-        cli.limit,
-        cli.debug,
-        cli.sensitive,
-    ));
+    let ai_generated_note = config_data.ai_generated_note.clone();
+
+    let runner = std::sync::Arc::new(
+        runner::Runner::new(
+            fetcher,
+            store,
+            text_optimizer,
+            image_extractor,
+            sns_clients.clone(),
+            config_data,
+            dry_run,
+            cli.limit,
+            cli.debug,
+            cli.sensitive,
+        )
+        .with_ai_generated(cli.ai_generated),
+    );
 
     let scheduled_store = std::sync::Arc::new(scheduled::JsonScheduledPostStore::new(
         "data/scheduled_posts.json",
     ));
-    let executor = std::sync::Arc::new(scheduled::ScheduledPostExecutor::new(
-        scheduled_store,
-        sns_clients,
-        dry_run,
-    ));
+    let executor = std::sync::Arc::new(
+        scheduled::ScheduledPostExecutor::new(scheduled_store, sns_clients, dry_run)
+            .with_ai_generated_note(ai_generated_note),
+    );
 
     let sched = tokio_cron_scheduler::JobScheduler::new().await?;
 

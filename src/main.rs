@@ -34,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
     let config_content = fs::read_to_string(&cli.config).unwrap_or_else(|_| "".to_string());
     let config_data = parse_config(&config_content).unwrap_or_else(|_| config::Config {
         announcement_text: None,
+        ai_generated_note: None,
         blog: None,
         sns: vec![],
         templates: Default::default(),

@@ -330,6 +330,9 @@ mod tests {
         };
         assert!(has_property("add_schedule", "sensitive"));
         assert!(has_property("post_now", "sensitive"));
+        assert!(has_property("add_schedule", "ai_generated"));
+        assert!(has_property("update_schedule", "ai_generated"));
+        assert!(has_property("post_now", "ai_generated"));
 
         for t in tools {
             assert!(

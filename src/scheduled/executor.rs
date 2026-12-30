@@ -10,6 +10,7 @@ pub struct ScheduledPostExecutor {
     store: Arc<JsonScheduledPostStore>,
     sns_clients: Vec<Arc<dyn SnsClient + Send + Sync>>,
     dry_run: bool,
+    ai_generated_note: Option<String>,
 }
 
 impl ScheduledPostExecutor {
@@ -22,7 +23,14 @@ impl ScheduledPostExecutor {
             store,
             sns_clients,
             dry_run,
+            ai_generated_note: None,
         }
+    }
+
+    /// AI生成ポストに付与するカスタム注記テキストを設定する。
+    pub fn with_ai_generated_note(mut self, note: Option<String>) -> Self {
+        self.ai_generated_note = note;
+        self
     }
 
     pub async fn execute_pending_posts(&self) -> Result<()> {
@@ -74,6 +82,8 @@ impl ScheduledPostExecutor {
                             media_paths: media_paths_opt,
                             link_url: post.link_url.clone(),
                             sensitive: post.sensitive,
+                            ai_generated: post.ai_generated,
+                            ai_generated_note: self.ai_generated_note.clone(),
                         };
 
                         if self.dry_run {
@@ -448,6 +458,36 @@ mod tests {
         assert_eq!(
             received[0].link_url.as_deref(),
             Some("https://example.com/article")
+        );
+    }
+
+    /// 予約投稿の ai_generated とカスタム注記が PostContent へ伝搬する。
+    #[tokio::test]
+    async fn ai_generatedと注記がpost_contentに伝搬する() {
+        let (store, _tmp) = temp_store();
+        let mut post = ScheduledPost::new(
+            "AI予約投稿".to_string(),
+            Local::now() - Duration::minutes(5),
+            vec![],
+            vec!["mock-main".to_string()],
+        );
+        post.ai_generated = true;
+        store.create_post(post).await.unwrap();
+
+        let client = Arc::new(MockSnsClient::success("mock-main"));
+        let clients: Vec<Arc<dyn SnsClient + Send + Sync>> = vec![client.clone()];
+        ScheduledPostExecutor::new(store.clone(), clients, false)
+            .with_ai_generated_note(Some("※ AI予約テスト".to_string()))
+            .execute_pending_posts()
+            .await
+            .unwrap();
+
+        let received = client.received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].ai_generated);
+        assert_eq!(
+            received[0].ai_generated_note.as_deref(),
+            Some("※ AI予約テスト")
         );
     }
 
