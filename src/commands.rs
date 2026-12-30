@@ -23,9 +23,6 @@ pub use list::{list_feeds, list_sns};
 
 use sns_clients::{build_sns_clients, filter_sns_clients};
 
-///
-/// グローバルオプション（`--limit` / `--debug` / `--verbose` / `--sensitive` /
-/// `--config`）は `cli` から参照する。
 /// 設定から監視対象フィードの `(feed_url, feed_name)` 一覧を取り出す。
 ///
 /// `feed_url` が空のフィードは除外する。Check と Touch の双方で使用し、

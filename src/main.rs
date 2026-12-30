@@ -1,6 +1,8 @@
+use anyhow::Context;
 use blog_autopost_rs::config::{self, parse_config};
 use clap::Parser;
 use std::fs;
+use std::io::ErrorKind;
 
 mod cli;
 mod commands;
@@ -24,6 +26,35 @@ fn reset_sigpipe() {
 #[cfg(not(unix))]
 fn reset_sigpipe() {}
 
+/// 設定ファイルを読み込む。存在しない場合のみ空の設定にフォールバックし、
+/// 読み込みエラーや YAML 構文エラーは黙殺せずエラーとして返す。
+fn load_config(path: &str) -> anyhow::Result<config::Config> {
+    let config_content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Ok(config::Config {
+                announcement_text: None,
+                blog: None,
+                sns: vec![],
+                templates: Default::default(),
+                default_allowed_timings: None,
+                allowed_timings_tolerance_minutes: None,
+                allowed_timings: None,
+                scheduled_posts: None,
+                web_auth: None,
+                mcp: None,
+                extra: Default::default(),
+            });
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("設定ファイルの読み込みに失敗しました: {path}"));
+        }
+    };
+
+    parse_config(&config_content)
+        .with_context(|| format!("設定ファイルの解析に失敗しました: {path}"))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     reset_sigpipe();
@@ -31,20 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let mut cli = Cli::parse();
 
     // config.ymlの読み込み
-    let config_content = fs::read_to_string(&cli.config).unwrap_or_else(|_| "".to_string());
-    let config_data = parse_config(&config_content).unwrap_or_else(|_| config::Config {
-        announcement_text: None,
-        blog: None,
-        sns: vec![],
-        templates: Default::default(),
-        default_allowed_timings: None,
-        allowed_timings_tolerance_minutes: None,
-        allowed_timings: None,
-        scheduled_posts: None,
-        web_auth: None,
-        mcp: None,
-        extra: Default::default(),
-    });
+    let config_data = load_config(&cli.config)?;
 
     if cli.list_sns {
         commands::list_sns(&config_data);

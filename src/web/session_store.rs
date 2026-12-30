@@ -53,38 +53,18 @@ impl JsonSessionStore {
         // 落ちただけで、これから書く内容には影響しない
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
 
-        if let Some(parent) = self.file_path.parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "Failed to create directory for sessions file: {}",
-                    parent.display()
-                )
-            })?;
-        }
-
         let content = serde_json::to_string_pretty(sessions)
             .context("Failed to serialize sessions to JSON")?;
 
-        // 一時ファイルへ書いてから差し替える。書き込み中に落ちても
-        // 既存のファイルが半端な内容で壊れない。
-        let tmp_path = self.tmp_path();
-        write_private(&tmp_path, content.as_bytes())?;
-        if let Err(e) = std::fs::rename(&tmp_path, &self.file_path) {
-            // 差し替えに失敗した一時ファイルは残しても意味がない
-            std::fs::remove_file(&tmp_path).ok();
-            return Err(e).context("Failed to replace sessions file");
-        }
-
-        Ok(())
+        write_private_atomic(&self.file_path, content.as_bytes())
     }
 
     /// 書き出しに使う一時ファイルのパスを組み立てる。
     ///
     /// プロセスIDと連番を混ぜ、他のプロセスや同時実行と衝突しないようにする。
+    #[cfg(test)]
     fn tmp_path(&self) -> PathBuf {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let suffix = format!("tmp.{}.{}", std::process::id(), seq);
-        self.file_path.with_extension(suffix)
+        atomic_tmp_path(&self.file_path)
     }
 
     /// ファイルからセッションを読み込む。
@@ -113,6 +93,38 @@ impl JsonSessionStore {
     }
 }
 
+/// 書き出しに使う一時ファイルのパスを組み立てる。
+fn atomic_tmp_path(target: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!("tmp.{}.{}", std::process::id(), seq);
+    target.with_extension(suffix)
+}
+
+/// 所有者のみ読み書き可能な権限(0600)でファイルを原子的に書き出す。
+///
+/// 親ディレクトリが存在しない場合は作成し、一時ファイルへ書き切って `sync_all`
+/// してから rename で差し替える。失敗時は一時ファイルを削除する。
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!("Failed to create directory for file: {}", parent.display())
+        })?;
+    }
+
+    let tmp_path = atomic_tmp_path(path);
+    if let Err(e) = write_private(&tmp_path, bytes) {
+        std::fs::remove_file(&tmp_path).ok();
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        std::fs::remove_file(&tmp_path).ok();
+        return Err(e).context("Failed to replace file");
+    }
+    Ok(())
+}
+
 /// 所有者だけが読み書きできる権限でファイルを書き出す。
 ///
 /// 作成時から 0600 にするのが要点で、一瞬でも他者に読める状態を作らない。
@@ -129,17 +141,17 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .context("Failed to open sessions file for writing")?;
-    file.write_all(bytes)
-        .context("Failed to write sessions file")?;
+        .context("Failed to open file for writing")?;
+    file.write_all(bytes).context("Failed to write file")?;
+    file.sync_all().context("Failed to sync file")?;
 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .context("Failed to restrict permissions on sessions file")
+        .context("Failed to restrict permissions on file")
 }
 
 #[cfg(not(unix))]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes).context("Failed to write sessions file")
+    std::fs::write(path, bytes).context("Failed to write file")
 }
 
 #[cfg(test)]

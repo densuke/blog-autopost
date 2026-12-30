@@ -553,6 +553,15 @@ pub async fn upload_media(
             }));
         }
 
+        // Content-Type ヘッダはクライアントが偽装できるため、中身をマジックバイトで検証する。
+        if !crate::web::media::is_supported_media(&bytes) {
+            return Ok(Json(UploadResponse {
+                success: false,
+                paths: Vec::new(),
+                error: Some("ファイルの中身が対応している画像/動画形式ではありません".to_string()),
+            }));
+        }
+
         let save_path = upload_dir.join(crate::web::media::unique_file_name(&file_name));
 
         if let Err(e) = std::fs::write(&save_path, &bytes) {
@@ -828,7 +837,7 @@ pub async fn login_submit(
             if let Ok(ok) = bcrypt::verify(&payload.password, &auth.password) {
                 verified = ok;
             }
-        } else if payload.password == auth.password {
+        } else if crate::web::session::constant_time_eq(&payload.password, &auth.password) {
             verified = true;
             needs_hash_migration = true;
         }
@@ -841,24 +850,39 @@ pub async fn login_submit(
 
     state.login_rate_limiter.record_success(&rate_key).await;
 
-    if needs_hash_migration
-        && let Ok(hashed) = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
-    {
-        println!(
-            "Plaintext password detected in configuration. Automatically migrating to bcrypt hash."
-        );
-        let config_path = state.config_path.clone();
-        let mut updated_config = state.config.clone();
-        if let Some(ref mut c_auth) = updated_config.web_auth {
-            c_auth.password = hashed;
-        }
-        match serde_yaml::to_string(&updated_config) {
-            Ok(yaml) => {
-                if let Err(e) = std::fs::write(&config_path, yaml) {
-                    println!("Failed to write updated config: {:?}", e);
-                }
+    if needs_hash_migration {
+        // 既にディスク上へ移行済みなら再書き込みしない（二重移行防止）。
+        let already_migrated = std::fs::read_to_string(&state.config_path)
+            .ok()
+            .and_then(|raw| crate::config::parse_config(&raw).ok())
+            .and_then(|cfg| cfg.web_auth)
+            .is_some_and(|disk_auth| {
+                disk_auth.password.starts_with("$2b$")
+                    || disk_auth.password.starts_with("$2a$")
+                    || disk_auth.password.starts_with("$2y$")
+            });
+        if !already_migrated
+            && let Ok(hashed) = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
+        {
+            println!(
+                "Plaintext password detected in configuration. Automatically migrating to bcrypt hash."
+            );
+            let config_path = state.config_path.clone();
+            let mut updated_config = state.config.clone();
+            if let Some(ref mut c_auth) = updated_config.web_auth {
+                c_auth.password = hashed;
             }
-            Err(e) => println!("Failed to serialize config to YAML: {:?}", e),
+            match serde_yaml::to_string(&updated_config) {
+                Ok(yaml) => {
+                    if let Err(e) = crate::web::session_store::write_private_atomic(
+                        std::path::Path::new(&config_path),
+                        yaml.as_bytes(),
+                    ) {
+                        println!("Failed to write updated config: {:?}", e);
+                    }
+                }
+                Err(e) => println!("Failed to serialize config to YAML: {:?}", e),
+            }
         }
     }
 
@@ -1485,6 +1509,20 @@ mod tests {
             written
         );
         assert!(!written.contains("plaintext"), "平文が残ってはいけない");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&app.state.config_path)
+                .expect("メタデータを取得できる")
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "移行後の config.yml は 0600 であるべき"
+            );
+        }
     }
 
     // --- POST /logout ---
@@ -2647,6 +2685,78 @@ mod tests {
             "実際の値: {}",
             err
         );
+    }
+
+    /// Content-Type を画像と偽っても中身が画像/動画でなければ拒否する。
+    #[tokio::test]
+    async fn test_upload_rejects_spoofed_content_type() {
+        let app = app_with_auth();
+
+        let boundary = "X-BOUNDARY";
+        let body = format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fake.png\"\r\nContent-Type: image/png\r\n\r\nnot actually a png\r\n--{b}--\r\n",
+            b = boundary
+        );
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header("X-Api-Key", SECRET)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = json_body(response).await;
+        assert_eq!(json["success"], false);
+        let err = json["error"].as_str().expect("エラーメッセージが必要");
+        assert!(err.contains("中身"), "実際の値: {}", err);
+    }
+
+    /// 正当な PNG バイト列であれば受理されアップロード領域に保存される。
+    #[tokio::test]
+    async fn test_upload_accepts_valid_png() {
+        let app = app_with_auth();
+
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let boundary = "X-BOUNDARY";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ok.png\"\r\nContent-Type: image/png\r\n\r\n",
+                b = boundary
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png_bytes);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n", b = boundary).as_bytes());
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header("X-Api-Key", SECRET)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = json_body(response).await;
+        assert_eq!(json["success"], true);
+        let saved = json["paths"][0].as_str().unwrap();
+        assert!(std::path::Path::new(saved).exists());
     }
 
     /// static/login.html が存在すればHTMLを返す。

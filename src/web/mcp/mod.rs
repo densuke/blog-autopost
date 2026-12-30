@@ -60,7 +60,9 @@ impl<S: tokio_stream::Stream + Unpin> tokio_stream::Stream for SessionCleanupStr
 pub async fn mcp_sse_handler(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    let session_id = format!("mcp-{}", chrono::Utc::now().timestamp_micros());
+    let session_id = crate::web::session::generate_session_id()
+        .map(|id| format!("mcp-{}", id))
+        .unwrap_or_else(|| format!("mcp-{}", chrono::Utc::now().timestamp_micros()));
     let (tx, rx) = tokio::sync::mpsc::channel(100);
 
     // セッションを登録
