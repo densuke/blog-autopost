@@ -19,7 +19,7 @@
 ├── README.md            # 利用者向けドキュメント
 ├── docs/                # 補足ドキュメント
 ├── src/                 # ソースコード
-├── static/              # Web UI の実体(index.html, login.html)
+├── static/              # Web UI の実体(index.html, login.html, theme.css, theme.js)
 └── data/                # 実行時に生成されるデータ(git管理外)
 ```
 
@@ -39,6 +39,7 @@ src/
 ├── config.rs            # config.yml の読み込み
 ├── timing.rs            # 投稿タイミングの算出
 ├── image_resizer.rs     # 添付画像のリサイズ
+├── version_check.rs     # 最新リリースの更新確認
 ├── article/             # 記事の取得・抽出・永続化
 ├── sns/                 # SNSクライアント
 ├── scheduled/           # 予約投稿
@@ -57,8 +58,9 @@ src/
 - `touch.rs`: 現在のフィードをすべて既読として記録する
 - `list.rs`: SNS一覧とフィード一覧の表示
 - `sns_clients.rs`: 設定から `SnsClient` 群を構築する
-- `sns_selector.rs`: `--sns` 指定によるフィルタ(`-名前`で除外、`all`で全件)
+- `sns_selector.rs`: `--sns` / `--feed` 指定によるフィルタ(`-名前`で除外、`all`で全件)
 - `length_check.rs`: 文字数超過の検査
+- `mcp_setup.rs`: MCP の接続設定を各AIクライアントへ登録する(Claude Code は `claude mcp add`、Codex は `~/.codex/config.toml` を `toml_edit` で書き換える)
 
 ### `src/article/` - 記事の取得と永続化
 
@@ -71,8 +73,8 @@ src/
 ### `src/sns/` - SNS投稿
 
 - `traits.rs`: `SnsClient` トレイト(`name` / `account_name` / `post` /
-  `max_characters` / `url_char_weight`)
-- `x.rs` / `bluesky.rs` / `misskey.rs` / `mastodon.rs`: 各SNSの実装
+  `max_characters` / `url_char_weight` / `embeds_link_separately`)
+- `x.rs` / `bluesky.rs` / `misskey.rs` / `mastodon.rs` / `facebook.rs` / `threads.rs`: 各SNSの実装
 - `models.rs`: `PostContent` と `PostResult`
 - `mod.rs`: 画像ダウンロードと画像形式判定の共通処理
 
@@ -80,8 +82,9 @@ src/
 
 - `models.rs`: `ScheduledPost`
 - `store.rs`: `JsonScheduledPostStore`。プロセス内は `tokio::sync::Mutex`、
-  プロセス間は `fd-lock` によるファイルロックで排他する
+  プロセス間はロック専用ファイル(`.lock`)上の `fd-lock` で排他し、一時ファイルと `sync_all` + `rename` で原子的に書き込む
 - `executor.rs`: 実行時刻を過ぎた予約を取り出して投稿する
+- `compat.rs`: 日時パース・ステータス正規化などの互換処理
 
 ### `src/text/` - 投稿テキストの生成
 
@@ -89,16 +92,13 @@ src/
 - `optimizer.rs`: SNSごとの文字数制限に合わせた最適化
 - `tags.rs`: ハッシュタグ抽出
 
-`commands/mcp_setup.rs` は MCP の接続設定を各AIクライアントへ登録する。
-Claude Code は `claude mcp add` を呼び、Codex は `~/.codex/config.toml` を
-`toml_edit` で書き換える (既存のコメントと整形を保つため)。
-
 ### `src/web/` - Web UI と API
 
 - `mod.rs`: axum の `Router` 構築、`AppState`、認証ミドルウェア、サーバ起動
 - `routes.rs`: 各ハンドラ(設定取得、手動投稿、メディアアップロード、
   予約のCRUD、次スロット取得、ログインとログアウト)
 - `session.rs`: セッションIDの生成、有効期限、Cookie の組み立て、定時間比較
+- `session_store.rs`: `data/sessions.json` への原子的永続化（Unix 権限 `600`）
 - `ratelimit.rs`: ログイン試行のレート制限、接続元アドレスの取り出し
 - `media.rs`: 添付メディアのパス検証 (許可ディレクトリ・形式・サイズ)
 - `mcp/`: MCP サーバ
@@ -119,6 +119,7 @@ HTMLは `static/index.html` と `static/login.html` を直接配信します
 
 - `data/articles.json`: 投稿済み記事の記録
 - `data/scheduled_posts.json`: 予約投稿
+- `data/sessions.json`: ログインセッション（Unix 権限 `600`）
 - `data/uploads/`: Web UI からアップロードされたメディア
 
 データベースは使用しません。永続化はすべてJSONファイルです。

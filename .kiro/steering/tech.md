@@ -15,12 +15,12 @@ Rust (edition 2024) 単一クレート `blog-autopost-rs` として実装され�
 - **投稿パイプライン (`src/runner.rs`, `src/text/`)**: 新着記事の抽出、
   テンプレート適用、SNSごとの文字数制限に合わせたテキスト最適化。
 - **SNSクライアント (`src/sns/`)**: `SnsClient` トレイトと
-  X / Bluesky / Misskey / Mastodon の各実装。
+  X / Bluesky / Misskey / Mastodon / Facebookページ / Threads の各実装。
 - **予約投稿 (`src/scheduled/`)**: JSONファイルによるストアと実行器。
 - **タイミング管理 (`src/timing.rs`)**: 曜日と時刻の許可リストから
   次に投稿可能な枠を算出します。
 - **Web UI / API (`src/web/`, `static/`)**: `axum` によるHTTPサーバ。
-  画面は `static/index.html` と `static/login.html` を直接配信します。
+  画面は `static/index.html`, `static/login.html`, `static/theme.css`, `static/theme.js` を直接配信します。
 - **デーモン (`src/commands/daemon.rs`)**: `tokio-cron-scheduler` により
   フィード監視と予約投稿の実行を毎分起動します。
 
@@ -42,11 +42,14 @@ Rust (edition 2024) 単一クレート `blog-autopost-rs` として実装され�
 - **フィード解析**: `feed-rs`
 - **シリアライズ**: `serde`, `serde_json`, `serde_yaml`
 - **スケジューリング**: `tokio-cron-scheduler`, `chrono`
-- **認証・排他**: `bcrypt` (パスワードハッシュ), `fd-lock` (ファイルロック)
+- **認証・排他**: `bcrypt` (パスワードハッシュ), `fd-lock` (ファイルロック),
+  `getrandom` (CSPRNG セッションID), `subtle` (定時間比較)
 - **メディア**: `image` (リサイズ), `tempfile`
 - **その他**: `anyhow` (エラー), `regex`, `urlencoding`,
-  `oauth1-request` (X API の署名)
-- **開発用**: `wiremock` (HTTPスタブ), `tower` (Router のテスト)
+  `oauth1-request` (X API の署名), `toml_edit` (Codex 設定書き換え),
+  `libc` (Unix シグナル・権限等)
+- **開発用**: `wiremock` (HTTPスタブ), `tower` (Router のテスト),
+  `http-body-util` (SSE レスポンスのフレーム読み取り)
 
 ### 2.3. 永続化
 
@@ -54,6 +57,7 @@ Rust (edition 2024) 単一クレート `blog-autopost-rs` として実装され�
 
 - `data/articles.json`: 投稿済み記事の記録
 - `data/scheduled_posts.json`: 予約投稿
+- `data/sessions.json`: ログインセッション（Unix 権限 `600`）
 - `data/uploads/`: Web UI からのアップロードメディア
 
 書き込みは一時ファイルと rename による原子的な置き換えで行い、
@@ -111,14 +115,15 @@ cp config.yml.template config.yml
 
 設定は `config.yml` に集約します(`config.yml.template` からコピーして作成)。
 主な項目は監視フィード(`blog`)、SNS認証情報(`sns`)、投稿テンプレート
-(`templates`)、投稿タイミング(`default_allowed_timings` /
-`allowed_timings`)、Web認証(`web_auth`)です。
+(`templates`)、予約投稿設定(`scheduled_posts`)、投稿タイミング(`default_allowed_timings` /
+`allowed_timings` / `allowed_timings_tolerance_minutes`)、Web認証(`web_auth`)、
+MCPサーバ(`mcp`)です。
 
-環境変数は一部のCLIオプションの上書きに使えます(`clap` の `env` 属性。
-例: `SNS_URL`, `SNS_TOKEN`)。秘密情報を含む `config.yml` はgitに含めません。
+環境変数は一部のCLIオプションの上書きやクライアント連携に使えます(`clap` の `env` 属性。
+例: `SNS_URL`, `SNS_TOKEN`, `BLOG_AUTOPOST_MCP_KEY`)。秘密情報を含む `config.yml` はgitに含めません。
 
-`web_auth.password` は平文を検出すると起動時に bcrypt ハッシュへ
-自動移行します。
+`web_auth.password` は平文を検出すると初回ログイン成功時に bcrypt ハッシュへ
+自動移行し、`config.yml` を原子的かつ Unix 権限 `600` で更新します。
 
 ## 7. ポート
 
