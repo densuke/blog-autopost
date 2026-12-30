@@ -96,14 +96,15 @@ impl XClient {
     async fn upload_media(&self, image_data: Vec<u8>) -> Result<String> {
         let resizer = crate::image_resizer::ImageResizer::new(false);
         let resized_bytes = resizer.resize_image_data(&image_data, "x")?;
+        let (mime, file_name) = super::detect_upload_image_meta(&resized_bytes);
 
         let upload_url = self.upload_url.as_str();
 
         let auth_header = self.generate_post_auth_header(upload_url);
 
         let part = reqwest::multipart::Part::bytes(resized_bytes)
-            .file_name("image.jpg")
-            .mime_str("image/jpeg")?;
+            .file_name(file_name)
+            .mime_str(mime)?;
 
         let form = reqwest::multipart::Form::new().part("media", part);
 

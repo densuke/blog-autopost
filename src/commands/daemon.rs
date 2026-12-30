@@ -6,7 +6,29 @@ use blog_autopost_rs::config::Config;
 use blog_autopost_rs::{article, runner, scheduled, text};
 
 use crate::cli::Cli;
-use crate::commands::build_sns_clients;
+use crate::commands::{build_sns_clients, feed_targets};
+
+/// 終了シグナル（SIGINT / Unix では SIGTERM も含む）を待機する。
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM ハンドラの登録に失敗しました");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("Received Ctrl+C. Shutting down scheduler...");
+            }
+            _ = sigterm.recv() => {
+                println!("Received SIGTERM. Shutting down scheduler...");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        println!("Received Ctrl+C. Shutting down scheduler...");
+    }
+}
 
 /// デーモンとしてスケジューラを起動する。
 pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Result<()> {
@@ -22,24 +44,9 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
         println!("Warning: No valid SNS clients configured.");
     }
 
-    // ブログ設定を取得（複数ある場合は最初の一つ。今後は複数対応も可能）
-    let blog_conf = config_data.blog.clone().and_then(|mut blogs| {
-        if blogs.is_empty() {
-            None
-        } else {
-            Some(blogs.remove(0))
-        }
-    });
-    let feed_url = blog_conf
-        .as_ref()
-        .map(|b| b.feed_url.clone())
-        .unwrap_or_default();
-    let feed_name = blog_conf
-        .as_ref()
-        .map(|b| b.name.clone())
-        .unwrap_or_else(|| "default".to_string());
-
-    if feed_url.is_empty() {
+    // 設定済みの全フィードを対象にする（check / touch と仕様を統一）
+    let feeds = feed_targets(&config_data);
+    if feeds.is_empty() {
         println!("Warning: No feed_url configured. Runner will not fetch anything.");
     }
 
@@ -73,29 +80,34 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
         dry_run,
     ));
 
-    let sched = tokio_cron_scheduler::JobScheduler::new().await?;
+    let mut sched = tokio_cron_scheduler::JobScheduler::new().await?;
 
-    // 1. RSS フィードの定期監視ジョブ
+    // 1. RSS フィードの定期監視ジョブ（全フィードを対象とし、フィード単位でエラー継続）
     let runner_clone = std::sync::Arc::clone(&runner);
     sched
         .add(tokio_cron_scheduler::Job::new_async(
             "0 * * * * *",
             move |uuid, _| {
                 let r = std::sync::Arc::clone(&runner_clone);
-                let f_url = feed_url.clone();
-                let f_name = feed_name.clone();
+                let targets = feeds.clone();
                 Box::pin(async move {
-                    println!("Cron job triggered (UUID: {}) - Fetching feed...", uuid);
-                    match r.run_once(&f_url, &f_name).await {
-                        Ok(articles) => {
-                            if articles.is_empty() {
-                                println!("No new articles found.");
-                            } else {
-                                println!("Processed {} new articles.", articles.len());
+                    println!("Cron job triggered (UUID: {}) - Fetching feeds...", uuid);
+                    for (feed_url, feed_name) in &targets {
+                        match r.run_once(feed_url, feed_name).await {
+                            Ok(articles) => {
+                                if articles.is_empty() {
+                                    println!("[{}] No new articles found.", feed_name);
+                                } else {
+                                    println!(
+                                        "[{}] Processed {} new articles.",
+                                        feed_name,
+                                        articles.len()
+                                    );
+                                }
                             }
-                        }
-                        Err(e) => {
-                            println!("Error during run_once: {:?}", e);
+                            Err(e) => {
+                                println!("Error during run_once for '{}': {:?}", feed_name, e);
+                            }
                         }
                     }
                 })
@@ -125,7 +137,8 @@ pub async fn run(config_data: Config, cli: &Cli, dry_run: bool) -> anyhow::Resul
 
     sched.start().await?;
 
-    tokio::time::sleep(std::time::Duration::from_secs(60 * 60 * 24)).await;
+    wait_for_shutdown_signal().await;
+    let _ = sched.shutdown().await;
 
     Ok(())
 }

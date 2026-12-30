@@ -17,6 +17,17 @@ pub fn is_supported_image(bytes: &[u8]) -> bool {
     image::guess_format(bytes).is_ok()
 }
 
+/// 画像バイト列のマジックバイトからアップロード用の MIME タイプとファイル名を返す。
+///
+/// `ImageResizer` が PNG/JPEG 以外や上限超過画像を JPEG へ再エンコードするため、
+/// 送信直前の実バイト列から判定することで Content-Type の食い違いを防ぐ。
+pub fn detect_upload_image_meta(bytes: &[u8]) -> (&'static str, &'static str) {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => ("image/png", "image.png"),
+        _ => ("image/jpeg", "image.jpg"),
+    }
+}
+
 /// 画像URLからバイナリとMIMEタイプをダウンロードする。
 ///
 /// - ネットワーク/HTTPエラー時は `Err`
@@ -90,10 +101,13 @@ pub fn build_client(
             instance_url,
             access_token,
             name,
-            ..
+            is_sensitive,
         } => misskey::MisskeyClient::new(instance_url.clone(), access_token.clone(), name.clone())
             .ok()
-            .map(|c| Arc::new(c) as Arc<dyn traits::SnsClient + Send + Sync>),
+            .map(|c| {
+                Arc::new(c.with_default_sensitive(is_sensitive.unwrap_or(false)))
+                    as Arc<dyn traits::SnsClient + Send + Sync>
+            }),
         SnsConfig::Bluesky {
             identifier,
             password,
@@ -664,6 +678,33 @@ mod tests {
                     access_token: "t".to_string(),
                 })
                 .is_some()
+            );
+        }
+
+        #[test]
+        fn detect_upload_image_metaは実フォーマットからmimeとファイル名を判定する() {
+            use image::{ImageFormat, RgbaImage};
+
+            let mut png_buf = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(RgbaImage::new(1, 1))
+                .write_to(&mut png_buf, ImageFormat::Png)
+                .unwrap();
+            assert_eq!(
+                detect_upload_image_meta(&png_buf.into_inner()),
+                ("image/png", "image.png")
+            );
+
+            let mut jpg_buf = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::new(1, 1))
+                .write_to(&mut jpg_buf, ImageFormat::Jpeg)
+                .unwrap();
+            assert_eq!(
+                detect_upload_image_meta(&jpg_buf.into_inner()),
+                ("image/jpeg", "image.jpg")
+            );
+            assert_eq!(
+                detect_upload_image_meta(b"unknown"),
+                ("image/jpeg", "image.jpg")
             );
         }
     }

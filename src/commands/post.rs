@@ -76,13 +76,15 @@ fn build_post_clients(
                 instance_url: conf_url,
                 access_token: conf_token,
                 name,
-                ..
+                is_sensitive,
             } => {
                 if selector.matches("misskey", name) {
                     let url = instance_url.unwrap_or(conf_url).to_string();
                     let tok = token.unwrap_or(conf_token).to_string();
                     if let Ok(client) = MisskeyClient::new(url, tok, name.clone()) {
-                        sns_clients.push(Arc::new(client));
+                        sns_clients.push(Arc::new(
+                            client.with_default_sensitive(is_sensitive.unwrap_or(false)),
+                        ));
                     }
                 }
             }

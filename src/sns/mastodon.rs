@@ -28,14 +28,15 @@ impl MastodonClient {
         })
     }
 
-    async fn upload_media_data(&self, bytes: Vec<u8>, mime: &str) -> anyhow::Result<String> {
+    async fn upload_media_data(&self, bytes: Vec<u8>) -> anyhow::Result<String> {
         let resizer = crate::image_resizer::ImageResizer::new(false);
         let resized_bytes = resizer.resize_image_data(&bytes, "mastodon")?;
+        let (mime, file_name) = super::detect_upload_image_meta(&resized_bytes);
 
         let url = format!("{}/api/v2/media", self.base_url);
 
         let part = reqwest::multipart::Part::bytes(resized_bytes)
-            .file_name("image.jpg")
+            .file_name(file_name)
             .mime_str(mime)?;
 
         let form = reqwest::multipart::Form::new().part("file", part);
@@ -84,17 +85,10 @@ impl SnsClient for MastodonClient {
         // 1. image_urlの処理
         if let Some(img_url) = &content.image_url {
             match super::download_image(&self.client, img_url).await {
-                Ok(Some((bytes, mime))) => {
-                    let upload_mime = if mime == "image/png" || mime == "image/jpeg" {
-                        mime
-                    } else {
-                        "image/jpeg".to_string()
-                    };
-                    match self.upload_media_data(bytes, &upload_mime).await {
-                        Ok(id) => media_ids.push(id),
-                        Err(e) => println!("Warning: Failed to upload media to Mastodon: {}", e),
-                    }
-                }
+                Ok(Some((bytes, _mime))) => match self.upload_media_data(bytes).await {
+                    Ok(id) => media_ids.push(id),
+                    Err(e) => println!("Warning: Failed to upload media to Mastodon: {}", e),
+                },
                 Ok(None) => println!("[Mastodon] 画像ではないためスキップしました: {}", img_url),
                 Err(e) => println!("Warning: Failed to download image for Mastodon: {}", e),
             }
@@ -104,19 +98,12 @@ impl SnsClient for MastodonClient {
         if let Some(paths) = &content.media_paths {
             for path in paths {
                 match std::fs::read(path) {
-                    Ok(bytes) => {
-                        let mime = if path.ends_with(".png") {
-                            "image/png"
-                        } else {
-                            "image/jpeg"
-                        };
-                        match self.upload_media_data(bytes, mime).await {
-                            Ok(id) => media_ids.push(id),
-                            Err(e) => {
-                                println!("Warning: Failed to upload local media to Mastodon: {}", e)
-                            }
+                    Ok(bytes) => match self.upload_media_data(bytes).await {
+                        Ok(id) => media_ids.push(id),
+                        Err(e) => {
+                            println!("Warning: Failed to upload local media to Mastodon: {}", e)
                         }
-                    }
+                    },
                     Err(e) => println!("Warning: Failed to read local media file {}: {}", path, e),
                 }
             }

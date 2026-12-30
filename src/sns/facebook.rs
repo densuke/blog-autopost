@@ -89,13 +89,11 @@ impl FacebookClient {
     /// ローカル画像を未公開写真としてアップロードし、media_fbidを返す。
     async fn upload_local_photo(&self, path: &str) -> anyhow::Result<String> {
         let bytes = std::fs::read(path)?;
-        let mime = if path.ends_with(".png") {
-            "image/png"
-        } else {
-            "image/jpeg"
-        };
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name("image.jpg")
+        let resizer = crate::image_resizer::ImageResizer::new(false);
+        let resized_bytes = resizer.resize_image_data(&bytes, "facebook")?;
+        let (mime, file_name) = super::detect_upload_image_meta(&resized_bytes);
+        let part = reqwest::multipart::Part::bytes(resized_bytes)
+            .file_name(file_name)
             .mime_str(mime)?;
         let form = reqwest::multipart::Form::new()
             .part("source", part)
@@ -215,7 +213,9 @@ impl SnsClient for FacebookClient {
         // (og:imageが取得できないだけで記事投稿全体を失敗させない)。
         if let Some(image_url) = &content.image_url {
             let mut caption = content.text.clone();
-            if let Some(link) = &link_url {
+            if let Some(link) = &link_url
+                && !caption.contains(link.as_str())
+            {
                 caption = format!("{}\n{}", caption, link);
             }
             let photo_result = self
@@ -418,10 +418,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        let dir = std::env::temp_dir().join("fb-test-media");
-        std::fs::create_dir_all(&dir).expect("一時ディレクトリ");
-        let file = dir.join("img.jpg");
-        std::fs::write(&file, b"dummy").expect("一時ファイル");
+        let dir = tempfile::tempdir().expect("一時ディレクトリ");
+        let file = dir.path().join("img.png");
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .expect("PNG生成");
+        std::fs::write(&file, png_buf.into_inner()).expect("一時ファイル");
 
         let content = PostContent {
             text: "写真付き".to_string(),
@@ -432,9 +435,43 @@ mod tests {
         assert!(result.success);
 
         let requests = server.received_requests().await.expect("リクエスト記録");
+        let upload_body = String::from_utf8_lossy(&requests[0].body);
+        assert!(upload_body.contains("image/png"), "body: {}", upload_body);
         let feed_body = String::from_utf8_lossy(&requests[1].body);
         assert!(feed_body.contains("attached_media"), "body: {}", feed_body);
         assert!(feed_body.contains("555"), "body: {}", feed_body);
+    }
+
+    #[tokio::test]
+    async fn 画像投稿のcaptionに本文既出urlを二重追記しない() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1234567890/photos"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "999", "post_id": "1234567890_555"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let content = PostContent {
+            text: "新着記事 https://example.com/post".to_string(),
+            image_url: Some("https://example.com/thumb.jpg".to_string()),
+            ..Default::default()
+        };
+        let result = client_for(&server).post(&content).await.expect("投稿失敗");
+        assert!(result.success);
+
+        let requests = server.received_requests().await.expect("リクエスト記録");
+        let body = String::from_utf8_lossy(&requests[0].body);
+        let encoded_url = "https%3A%2F%2Fexample.com%2Fpost";
+        assert_eq!(
+            body.matches(encoded_url).count(),
+            1,
+            "URLが二重追記されている: {}",
+            body
+        );
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use regex::Regex;
 use reqwest::Client;
 use serde_json::json;
+use std::sync::LazyLock;
 
 use super::models::{PostContent, PostResult};
 use super::traits::SnsClient;
@@ -68,11 +70,11 @@ impl BlueskyClient {
     async fn upload_blob_data(
         &self,
         bytes: Vec<u8>,
-        mime: &str,
         access_jwt: &str,
     ) -> anyhow::Result<serde_json::Value> {
         let resizer = crate::image_resizer::ImageResizer::new(false);
         let resized_bytes = resizer.resize_image_data(&bytes, "bluesky")?;
+        let (mime, _file_name) = super::detect_upload_image_meta(&resized_bytes);
 
         let url = format!("{}/xrpc/com.atproto.repo.uploadBlob", self.base_url);
 
@@ -83,7 +85,7 @@ impl BlueskyClient {
                 reqwest::header::AUTHORIZATION,
                 format!("Bearer {}", access_jwt),
             )
-            .header(reqwest::header::CONTENT_TYPE, mime.to_string())
+            .header(reqwest::header::CONTENT_TYPE, mime)
             .body(resized_bytes)
             .send()
             .await?;
@@ -134,20 +136,10 @@ impl SnsClient for BlueskyClient {
         // 1. image_urlの処理
         if let Some(img_url) = &content.image_url {
             match super::download_image(&self.client, img_url).await {
-                Ok(Some((bytes, mime))) => {
-                    let upload_mime = if mime == "image/png" || mime == "image/jpeg" {
-                        mime
-                    } else {
-                        "image/jpeg".to_string()
-                    };
-                    match self
-                        .upload_blob_data(bytes, &upload_mime, &access_jwt)
-                        .await
-                    {
-                        Ok(blob) => embed_blobs.push(blob),
-                        Err(e) => println!("Warning: Failed to upload blob to Bluesky: {}", e),
-                    }
-                }
+                Ok(Some((bytes, _mime))) => match self.upload_blob_data(bytes, &access_jwt).await {
+                    Ok(blob) => embed_blobs.push(blob),
+                    Err(e) => println!("Warning: Failed to upload blob to Bluesky: {}", e),
+                },
                 Ok(None) => println!("[Bluesky] 画像ではないためスキップしました: {}", img_url),
                 Err(e) => println!("Warning: Failed to download image for Bluesky: {}", e),
             }
@@ -157,19 +149,12 @@ impl SnsClient for BlueskyClient {
         if let Some(paths) = &content.media_paths {
             for path in paths {
                 match std::fs::read(path) {
-                    Ok(bytes) => {
-                        let mime = if path.ends_with(".png") {
-                            "image/png"
-                        } else {
-                            "image/jpeg"
-                        };
-                        match self.upload_blob_data(bytes, mime, &access_jwt).await {
-                            Ok(blob) => embed_blobs.push(blob),
-                            Err(e) => {
-                                println!("Warning: Failed to upload local media to Bluesky: {}", e)
-                            }
+                    Ok(bytes) => match self.upload_blob_data(bytes, &access_jwt).await {
+                        Ok(blob) => embed_blobs.push(blob),
+                        Err(e) => {
+                            println!("Warning: Failed to upload local media to Bluesky: {}", e)
                         }
-                    }
+                    },
                     Err(e) => println!("Warning: Failed to read local media file {}: {}", path, e),
                 }
             }
@@ -189,8 +174,8 @@ impl SnsClient for BlueskyClient {
             let ogp = fetch_ogp(&self.client, link_url).await;
             let thumb_blob = if let Some(thumb_url) = ogp.image_url {
                 match super::download_image(&self.client, &thumb_url).await {
-                    Ok(Some((bytes, mime))) => {
-                        self.upload_blob_data(bytes, &mime, &access_jwt).await.ok()
+                    Ok(Some((bytes, _mime))) => {
+                        self.upload_blob_data(bytes, &access_jwt).await.ok()
                     }
                     Ok(None) | Err(_) => None,
                 }
@@ -297,6 +282,24 @@ impl SnsClient for BlueskyClient {
     }
 }
 
+static OG_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<meta\s+[^>]*property=["']og:title["']\s+[^>]*content=["']([^"']*)["']"#).unwrap()
+});
+static OG_DESC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<meta\s+[^>]*property=["']og:description["']\s+[^>]*content=["']([^"']*)["']"#)
+        .unwrap()
+});
+static OG_IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<meta\s+[^>]*property=["']og:image["']\s+[^>]*content=["']([^"']*)["']"#).unwrap()
+});
+static META_DESC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<meta\s+[^>]*name=["']description["']\s+[^>]*content=["']([^"']*)["']"#).unwrap()
+});
+static HTML_TITLE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<title[^>]*>([^<]*)</title>"#).unwrap());
+static LINK_FACET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://[^\s]+").unwrap());
+static TAG_FACET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[#＃](\w+)").unwrap());
+
 struct OgpMetadata {
     title: Option<String>,
     description: Option<String>,
@@ -328,45 +331,21 @@ async fn fetch_ogp(client: &reqwest::Client, url: &str) -> OgpMetadata {
 
     let html = response.text().await.unwrap_or_default();
 
-    let re_title = regex::Regex::new(
-        r#"<meta\s+[^>]*property=["']og:title["']\s+[^>]*content=["']([^"']*)["']"#,
-    )
-    .ok();
-    let re_desc = regex::Regex::new(
-        r#"<meta\s+[^>]*property=["']og:description["']\s+[^>]*content=["']([^"']*)["']"#,
-    )
-    .ok();
-    let re_image = regex::Regex::new(
-        r#"<meta\s+[^>]*property=["']og:image["']\s+[^>]*content=["']([^"']*)["']"#,
-    )
-    .ok();
-    let re_meta_desc = regex::Regex::new(
-        r#"<meta\s+[^>]*name=["']description["']\s+[^>]*content=["']([^"']*)["']"#,
-    )
-    .ok();
-    let re_html_title = regex::Regex::new(r#"<title[^>]*>([^<]*)</title>"#).ok();
-
-    meta.title = re_title
-        .and_then(|r| r.captures(&html))
+    meta.title = OG_TITLE_RE
+        .captures(&html)
         .map(|c| c[1].to_string())
         .or_else(|| {
-            re_html_title
-                .and_then(|r| r.captures(&html))
+            HTML_TITLE_RE
+                .captures(&html)
                 .map(|c| c[1].trim().to_string())
         });
 
-    meta.description = re_desc
-        .and_then(|r| r.captures(&html))
+    meta.description = OG_DESC_RE
+        .captures(&html)
         .map(|c| c[1].to_string())
-        .or_else(|| {
-            re_meta_desc
-                .and_then(|r| r.captures(&html))
-                .map(|c| c[1].to_string())
-        });
+        .or_else(|| META_DESC_RE.captures(&html).map(|c| c[1].to_string()));
 
-    meta.image_url = re_image
-        .and_then(|r| r.captures(&html))
-        .map(|c| c[1].to_string());
+    meta.image_url = OG_IMAGE_RE.captures(&html).map(|c| c[1].to_string());
 
     meta
 }
@@ -377,16 +356,12 @@ async fn fetch_ogp(client: &reqwest::Client, url: &str) -> OgpMetadata {
 /// マルチバイト文字が含まれるため、文字数ではなくバイト数で計算する)。
 /// URL末尾に付きやすい句読点や閉じ括弧はリンクから除外する。
 fn build_link_facets(text: &str) -> Vec<serde_json::Value> {
-    let re = match regex::Regex::new(r"https?://[^\s]+") {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
     let trailing: &[char] = &[
         '.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '」', '』', '、', '。',
     ];
 
     let mut facets = Vec::new();
-    for m in re.find_iter(text) {
+    for m in LINK_FACET_RE.find_iter(text) {
         let trimmed = m.as_str().trim_end_matches(trailing);
         if trimmed.is_empty() {
             continue;
@@ -406,12 +381,8 @@ fn build_link_facets(text: &str) -> Vec<serde_json::Value> {
 /// `index` は UTF-8 バイト範囲で `#タグ` 全体を指し、`tag` には `#` を除いた
 /// タグ名を入れる。半角 `#`・全角 `＃` の両方に対応する。
 fn build_tag_facets(text: &str) -> Vec<serde_json::Value> {
-    let re = match regex::Regex::new(r"[#＃](\w+)") {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
     let mut facets = Vec::new();
-    for cap in re.captures_iter(text) {
+    for cap in TAG_FACET_RE.captures_iter(text) {
         let whole = cap.get(0).unwrap();
         let name = cap.get(1).unwrap().as_str();
         // 数字のみのタグは抽出側と同様に除外する
