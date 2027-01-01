@@ -1,53 +1,31 @@
 <!DOCTYPE html>
 <html lang="ja" data-theme="dark">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Blog Autopost RS - Login</title>
-    <!-- テーマの早期適用 (描画前に確定させてちらつきを防ぐ) -->
-    <script src="/theme.js"></script>
-    <!-- Tailwind CSS & DaisyUI -->
-    <link href="https://cdn.jsdelivr.net/npm/daisyui@4.10.2/dist/full.min.css" rel="stylesheet" type="text/css" />
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>applyTailwindSlatePalette();</script>
-    <link href="/theme.css" rel="stylesheet" type="text/css" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ログイン | Blog AutoPost</title>
+  <!-- 描画前にテーマを確定させるため同期で読む -->
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
 </head>
-<body class="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 text-slate-100 flex items-center justify-center p-4">
-
-    <div class="card glass-panel w-full max-w-md shadow-2xl">
-        <div class="card-body">
-            <div class="text-center mb-6">
-                <h1 class="text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-600 mb-2">
-                    AutoPost Login
-                </h1>
-                <p class="text-slate-400 text-sm">認証情報を入力してダッシュボードにアクセスしてください</p>
-            </div>
-
-            <form action="/login" method="post" class="space-y-4">
-                <div class="form-control">
-                    <label class="label">
-                        <span class="label-text text-slate-300 font-medium">ユーザー名</span>
-                    </label>
-                    <input type="text" id="username" name="username" required placeholder="username" 
-                           class="input input-bordered w-full bg-slate-800/50 text-slate-50 placeholder-slate-500 border-slate-700 focus:border-purple-500 focus:outline-none transition-colors" />
-                </div>
-
-                <div class="form-control">
-                    <label class="label">
-                        <span class="label-text text-slate-300 font-medium">パスワード</span>
-                    </label>
-                    <input type="password" id="password" name="password" required placeholder="••••••••" 
-                           class="input input-bordered w-full bg-slate-800/50 text-slate-50 placeholder-slate-500 border-slate-700 focus:border-purple-500 focus:outline-none transition-colors" />
-                </div>
-
-                <div class="form-control mt-6">
-                    <button type="submit" class="btn btn-primary bg-gradient-to-r from-purple-500 to-pink-500 border-none text-white font-bold w-full shadow-lg hover:shadow-purple-500/20 transition-all">
-                        ログイン
-                    </button>
-                </div>
-            </form>
-        </div>
-    </div>
-
+<body class="login-page">
+  <main class="panel login-panel">
+    <p class="login-brand text-sub">Blog AutoPost</p>
+    <h1>ログイン</h1>
+    <p class="login-lead text-sub">ユーザー名とパスワードを入力してください</p>
+    <form action="/login" method="post">
+      <div class="field">
+        <label for="username">ユーザー名</label>
+        <input type="text" id="username" name="username" required autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="password">パスワード</label>
+        <input type="password" id="password" name="password" required autocomplete="current-password">
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-block">ログイン</button>
+      </div>
+    </form>
+  </main>
 </body>
 </html>
