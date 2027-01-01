@@ -1,16 +1,11 @@
 // 予約一覧の表示と、行操作・一括操作を担う
 
-import {
-  bulkActionState,
-  isPostedStatus,
-  schedulePath,
-  statusKind,
-  summarizeError,
-} from './core.js';
+import { bulkActionState, isPostedStatus, schedulePath, statusKind, summarizeError } from './core.js';
 import { appendLog, showToast } from './ui.js';
 import { initEdit, openEdit } from './edit.js';
 
 const LOAD_ERROR = '予約一覧の読み込みに失敗しました';
+const BUSY_MESSAGE = '前の操作が終わるまでお待ちください';
 const CONTENT_LIMIT = 50;
 
 let currentAccounts = [];
@@ -36,11 +31,7 @@ function badge(text, kind = 'other') {
 
 function formatDate(value) {
   return new Date(value).toLocaleString('ja-JP', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   });
 }
 
@@ -112,11 +103,9 @@ function findRow(id) {
 }
 
 function selectedPosts() {
-  const ids = new Set(
-    Array.from(byId('schedules-list').children)
-      .filter((li) => li.querySelector('.row-select').checked)
-      .map((li) => li.dataset.id),
-  );
+  const ids = new Set(Array.from(byId('schedules-list').children)
+    .filter((li) => li.querySelector('.row-select').checked)
+    .map((li) => li.dataset.id));
   return posts.filter((post) => ids.has(post.id));
 }
 
@@ -161,10 +150,9 @@ function applyFocus(captured, { restoreFocus, neighborIds }) {
   const active = document.activeElement;
   if (active !== document.body && !active?.disabled) return;
 
-  const target =
-    (captured && (rowControl(captured.id, captured.action) ?? rowControl(captured.id, 'edit'))) ||
-    neighborIds.map((id) => rowControl(id, 'select')).find(Boolean) ||
-    byId('schedules-heading');
+  const target = (captured && (rowControl(captured.id, captured.action) ?? rowControl(captured.id, 'edit')))
+    || neighborIds.map((id) => rowControl(id, 'select')).find(Boolean)
+    || byId('schedules-heading');
   target.focus();
 }
 
@@ -174,9 +162,20 @@ function showMessage(text) {
   message.hidden = text === '';
 }
 
+function renderPosts(sorted, focusOptions = {}) {
+  const { restoreFocus = false, neighborIds = [] } = focusOptions;
+  const fragment = document.createDocumentFragment();
+  sorted.forEach((post, idx) => fragment.append(buildItem(post, idx)));
+  const captured = captureFocus();
+  byId('schedules-list').replaceChildren(fragment);
+  posts = sorted;
+  updateSelection();
+  showMessage(sorted.length === 0 ? '予約はありません' : '');
+  applyFocus(captured, { restoreFocus, neighborIds });
+}
+
 /** 予約一覧を取得して描画し直す。失敗しても例外は投げず、既存の行を残す */
 export async function loadSchedules(options = {}) {
-  const { restoreFocus = false, neighborIds = [] } = options;
   const seq = ++requestSeq;
   try {
     const res = await fetch('/api/schedules');
@@ -186,15 +185,7 @@ export async function loadSchedules(options = {}) {
     if (seq !== requestSeq) return;
 
     const sorted = [...data].sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
-    const fragment = document.createDocumentFragment();
-    sorted.forEach((post, idx) => fragment.append(buildItem(post, idx)));
-
-    const captured = captureFocus();
-    byId('schedules-list').replaceChildren(fragment);
-    posts = sorted;
-    updateSelection();
-    showMessage(sorted.length === 0 ? '予約はありません' : '');
-    applyFocus(captured, { restoreFocus, neighborIds });
+    renderPosts(sorted, options);
   } catch (err) {
     if (seq !== requestSeq) return;
     appendLog(`${LOAD_ERROR}: ${err.message}`, true);
@@ -203,19 +194,26 @@ export async function loadSchedules(options = {}) {
   }
 }
 
-// 確認ダイアログを含む1操作を排他で実行する
-async function runExclusive(confirmText, task) {
-  if (busy) {
-    showToast('前の操作が終わるまでお待ちください', 'warning');
-    return;
-  }
-  if (!window.confirm(confirmText)) return;
+// busy 中なら false を返し、実行できたら完了後に解除して true を返す
+async function runWithBusy(task) {
+  if (busy) return false;
   busy = true;
   try {
     await task();
+    return true;
   } finally {
     busy = false;
   }
+}
+
+// 確認ダイアログを含む1操作を排他で実行する
+async function runExclusive(confirmText, task) {
+  if (busy) {
+    showToast(BUSY_MESSAGE, 'warning');
+    return;
+  }
+  if (!window.confirm(confirmText)) return;
+  await runWithBusy(task);
 }
 
 function requeue(id) {
@@ -249,10 +247,12 @@ function postNow(id) {
       if (!res.ok) throw new Error(`サーバーがエラーを返しました（HTTP ${res.status}）`);
       const data = await res.json();
       if (data.success) {
+        // 再取得失敗時でも再投稿できないよう、ローカル状態を先に投稿済みへ更新する
+        renderPosts(posts.map((p) => (p.id === id ? { ...p, status: '投稿済み' } : p)));
         showToast('投稿しました', 'success');
         appendLog(`予約 ${id} をすべての投稿先に投稿しました`);
       } else {
-        showToast('一部の投稿先で失敗しました', 'warning');
+        showToast('一部の投稿先で失敗しました', 'error');
         appendLog(`予約 ${id} で失敗した投稿先があります。詳細:`, true);
         (data.results ?? []).forEach((r, i) => {
           if (!r.success) appendLog(`投稿先 ${i + 1} 件目: ${r.error_message}`, true);
@@ -303,9 +303,7 @@ const resultVariant = (ok, total) => (ok === total ? 'success' : 'warning');
 function deleteSchedule(id) {
   return runExclusive('この予約を削除しますか？この操作は取り消せません。', async () => {
     const row = findRow(id);
-    const neighborIds = [row?.nextElementSibling, row?.previousElementSibling]
-      .filter(Boolean)
-      .map((li) => li.dataset.id);
+    const neighborIds = [row?.nextElementSibling, row?.previousElementSibling].filter(Boolean).map((li) => li.dataset.id);
     if (!(await deleteOne(id))) {
       showToast('予約の削除に失敗しました', 'error');
       return;
@@ -321,7 +319,7 @@ function bulkRequeue() {
   const targets = selected.filter((post) => post.status === '失敗');
   if (targets.length === 0) {
     showToast('再試行できるのは失敗した予約だけです', 'info');
-    return undefined;
+    return;
   }
   const skipped = selected.length - targets.length;
   const note = skipped > 0 ? `（失敗以外の ${skipped} 件は対象外）` : '';
@@ -336,7 +334,7 @@ function bulkRequeue() {
 
 function bulkDelete() {
   const targets = selectedPosts();
-  if (targets.length === 0) return undefined;
+  if (targets.length === 0) return;
   const question = `選択した ${targets.length} 件の予約を削除しますか？この操作は取り消せません。`;
   return runExclusive(question, async () => {
     const ok = await runSequentially(targets, deleteOne);
@@ -350,7 +348,7 @@ function cleanupPosted() {
   const targets = posts.filter((post) => isPostedStatus(post.status));
   if (targets.length === 0) {
     showToast('整理できる投稿済みの予約はありません', 'info');
-    return undefined;
+    return;
   }
   const question = `投稿済みの予約 ${targets.length} 件を削除しますか？この操作は取り消せません。`;
   return runExclusive(question, async () => {
@@ -372,8 +370,9 @@ function onListClick(event) {
   else if (action === 'post-now') postNow(id);
   else if (action === 'delete') deleteSchedule(id);
   else if (action === 'edit') {
+    if (busy) { showToast(BUSY_MESSAGE, 'warning'); return; }
     const post = posts.find((p) => p.id === id);
-    if (post) openEdit(post, { accounts: currentAccounts, onSaved: () => loadSchedules() });
+    if (post) openEdit(post, { accounts: currentAccounts, onSaved: () => loadSchedules(), runExclusive: runWithBusy });
   }
 }
 

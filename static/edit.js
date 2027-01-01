@@ -1,3 +1,5 @@
+// 予約編集ダイアログの表示と更新送信を担う
+
 import {
   buildUpdateRequest,
   schedulePath,
@@ -8,6 +10,7 @@ import { appendLog, renderSnsCheckboxes, showToast } from './ui.js';
 
 let current = null;
 
+/** 編集ダイアログの保存・キャンセルボタンを結線する */
 export function initEdit() {
   document.getElementById('edit-cancel-btn').addEventListener('click', () => {
     document.getElementById('edit-modal').close();
@@ -15,8 +18,9 @@ export function initEdit() {
   document.getElementById('edit-save-btn').addEventListener('click', saveEdit);
 }
 
-export function openEdit(post, { accounts, onSaved }) {
-  current = { post, accounts, onSaved };
+/** 編集ダイアログに予約内容を展開して開く */
+export function openEdit(post, { accounts, onSaved, runExclusive }) {
+  current = { post, accounts, onSaved, runExclusive };
   const error = document.getElementById('edit-error');
   error.textContent = '';
   error.hidden = true;
@@ -35,7 +39,7 @@ export function openEdit(post, { accounts, onSaved }) {
   }));
   status.value = options.some((opt) => opt.value === post.status)
     ? post.status
-    : options[0]?.value ?? '';
+    : options[0].value;
 
   renderSnsCheckboxes(
     document.getElementById('edit-sns-checkboxes'),
@@ -50,25 +54,58 @@ export function openEdit(post, { accounts, onSaved }) {
   document.getElementById('edit-modal').showModal();
 }
 
-async function saveEdit() {
-  if (!current) return;
-  const editing = current;
-  const saveButton = document.getElementById('edit-save-btn');
-  const error = document.getElementById('edit-error');
+function readEditInput(post) {
   const targets = [...document.querySelectorAll('input[name="edit-sns-target"]:checked')]
     .map((input) => input.value);
-  const result = buildUpdateRequest({
+  return {
     text: document.getElementById('edit-post-text').value,
     scheduledAtLocal: document.getElementById('edit-scheduled-at').value,
     targets,
     status: document.getElementById('edit-status').value,
-    mediaFiles: editing.post.media_files,
+    mediaFiles: post.media_files,
     linkUrl: document.getElementById('edit-link-url').value,
     aiGenerated: document.getElementById('edit-ai-generated-flag').checked,
-  });
+  };
+}
+
+function showEditError(message) {
+  const error = document.getElementById('edit-error');
+  error.textContent = message;
+  error.hidden = false;
+}
+
+async function putEdit(editing, body) {
+  const saveButton = document.getElementById('edit-save-btn');
+  saveButton.disabled = true;
+  try {
+    const res = await fetch(schedulePath(editing.post.id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    appendLog(`予約 ${editing.post.id} を更新しました`);
+    if (current === editing) {
+      document.getElementById('edit-modal').close();
+      current = null;
+    }
+    showToast('予約を更新しました', 'success');
+    await editing.onSaved();
+  } catch (err) {
+    const message = err?.message ?? String(err);
+    appendLog(`予約 ${editing.post.id} の更新に失敗しました: ${message}`, true);
+    if (current === editing) showEditError(`予約の更新に失敗しました: ${message}`);
+  } finally {
+    if (current === editing) saveButton.disabled = false;
+  }
+}
+
+async function saveEdit() {
+  if (!current) return;
+  const editing = current;
+  const result = buildUpdateRequest(readEditInput(editing.post));
   if (!result.ok) {
-    error.textContent = result.message;
-    error.hidden = false;
+    showEditError(result.message);
     const fields = {
       text: '#edit-post-text',
       scheduledAt: '#edit-scheduled-at',
@@ -78,30 +115,11 @@ async function saveEdit() {
     document.querySelector(fields[result.field])?.focus();
     return;
   }
-
-  saveButton.disabled = true;
-  try {
-    const res = await fetch(schedulePath(editing.post.id), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(result.body),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    appendLog(`予約 ${editing.post.id} を更新しました`);
-    if (current === editing) {
-      document.getElementById('edit-modal').close();
-      current = null;
-    }
-    showToast('予約を更新しました', 'success');
-    editing.onSaved();
-  } catch (err) {
-    const message = err?.message ?? String(err);
-    appendLog(`予約 ${editing.post.id} の更新に失敗しました: ${message}`, true);
-    if (current === editing) {
-      error.textContent = `予約の更新に失敗しました: ${message}`;
-      error.hidden = false;
-    }
-  } finally {
-    if (current === editing) saveButton.disabled = false;
+  const run = editing.runExclusive;
+  if (!run) {
+    await putEdit(editing, result.body);
+    return;
   }
+  const acquired = await run(() => putEdit(editing, result.body));
+  if (!acquired && current === editing) showEditError('前の操作が終わるまでお待ちください');
 }
