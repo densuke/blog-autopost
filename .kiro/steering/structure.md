@@ -19,12 +19,13 @@
 ├── README.md            # 利用者向けドキュメント
 ├── docs/                # 補足ドキュメント
 ├── src/                 # ソースコード
-├── static/              # Web UI の実体(index.html, login.html, theme.css, theme.js)
+├── static/              # Web UI の実体(直下11ファイル。詳細は下記)
+├── tests/ui/            # Web UI の単体・静的契約テスト(core/theme/static)
 └── data/                # 実行時に生成されるデータ(git管理外)
 ```
 
-`tests/` ディレクトリは存在しません。テストはすべて各モジュール内の
-`#[cfg(test)] mod tests` に置く方針です。
+Rust のテストは各モジュール内の `#[cfg(test)] mod tests` に置き、Web UI の
+単体・静的契約テストは `tests/ui/` に置く方針です。
 
 ## 2. `src/` の構成
 
@@ -112,8 +113,16 @@ src/
 新規は `streamable.rs` 側 (`/api/mcp`) を使います。
 
 HTMLは `static/index.html` と `static/login.html` を直接配信します
-(`ServeDir` によるフォールバック)。テンプレートエンジンは使いません。
+(`ServeDir` によるフォールバック)。`static/` 直下は `index.html`, `login.html`,
+`theme.css`, `dashboard.css`, `theme.js`, `core.js`, `ui.js`, `app.js`,
+`compose.js`, `schedules.js`, `edit.js` の11ファイルで、サブディレクトリは
+置きません。Tailwind Play CDN と DaisyUI などの外部CDNは使わず、CSSは
+DADSに沿った純粋なCSSで管理します。テンプレートエンジンは使いません。
+UI用の公開パスは `/login`, `/theme.js`, `/theme.css` の3件です。厳格CSPを
+適用し、インラインコードを使わず、画像は `img-src 'self' blob:` に制限します。
 かつて存在した `src/web/templates/` は死にコードとして削除済みです。
+
+Web UI テストは `node --test tests/ui/*.test.mjs` で実行します。
 
 ### `data/` - 実行時データ
 

@@ -1,53 +1,77 @@
 /*
- * テーマ共通スクリプト (ダッシュボード / ログイン画面で共有)
+ * テーマ共通スクリプト（ダッシュボード・ログイン画面で共有）
  *
- * このファイルは <head> の先頭で同期読み込みされることを前提としている。
- * 同期スクリプトはパーサをブロックするため、body の解析も最初の描画も
- * 始まっていない時点で data-theme が確定する。よってちらつき (FOUC) は起きない。
+ * <head> 先頭で同期読み込みし、初回描画前に data-theme を確定させる。
+ * グローバル空間へ変数や関数を公開しない。
  */
 (function () {
-    var KEY = 'blog-autopost-theme';
+  var KEY = 'blog-autopost-theme';
+  var mq = typeof matchMedia === 'function'
+    ? matchMedia('(prefers-color-scheme: dark)')
+    : null;
 
-    /**
-     * localStorage に保存された選択を読み出し、html 要素へ反映する。
-     * 保存値が無い/不正な場合は 'auto' (システム設定連動) として扱う。
-     */
-    function applyStoredTheme() {
-        var pref = null;
-        try { pref = localStorage.getItem(KEY); } catch (e) { pref = null; }
-        if (pref !== 'light' && pref !== 'dark') { pref = 'auto'; }
-        var dark = pref === 'dark' || (pref === 'auto' &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches);
-        var root = document.documentElement;
-        root.setAttribute('data-theme-pref', pref);
-        root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  function normalizePref(value) {
+    return value === 'light' || value === 'dark' ? value : 'auto';
+  }
+
+  function readPref() {
+    try {
+      return normalizePref(localStorage.getItem(KEY));
+    } catch (err) {
+      return 'auto';
     }
+  }
 
-    /**
-     * slate 系の色を CSS 変数経由にして、テーマ毎に明暗を入れ替えられるようにする。
-     * tailwind オブジェクトは CDN 読み込み後にしか存在しないため、
-     * 各ページの CDN スクリプトより後で呼び出すこと。
-     */
-    function applyTailwindSlatePalette() {
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        slate: [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950]
-                            .reduce(function (acc, key) {
-                                acc[key] = 'rgb(var(--c-slate-' + key + ') / <alpha-value>)';
-                                return acc;
-                            }, {})
-                    }
-                }
-            }
-        };
+  function savePref(pref) {
+    try {
+      localStorage.setItem(KEY, pref);
+    } catch (err) {
+      console.warn('テーマ設定の保存に失敗しました:', err);
     }
+  }
 
-    window.THEME_STORAGE_KEY = KEY;
-    window.applyStoredTheme = applyStoredTheme;
-    window.applyTailwindSlatePalette = applyTailwindSlatePalette;
+  function resolveDark(pref) {
+    if (pref === 'dark') return true;
+    if (pref === 'light') return false;
+    return Boolean(mq && mq.matches);
+  }
 
-    // 描画前にテーマを確定させる
-    applyStoredTheme();
+  function syncButtons(pref) {
+    var buttons = document.querySelectorAll('[data-theme-value]');
+    for (var i = 0; i < buttons.length; i += 1) {
+      var val = buttons[i].getAttribute('data-theme-value');
+      buttons[i].setAttribute('aria-pressed', val === pref ? 'true' : 'false');
+    }
+  }
+
+  function applyTheme(pref) {
+    var root = document.documentElement;
+    root.setAttribute('data-theme-pref', pref);
+    root.setAttribute('data-theme', resolveDark(pref) ? 'dark' : 'light');
+    syncButtons(pref);
+  }
+
+  var currentPref = readPref();
+  applyTheme(currentPref);
+
+  if (mq && typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', function () {
+      if (currentPref === 'auto') {
+        applyTheme('auto');
+      }
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var buttons = document.querySelectorAll('[data-theme-value]');
+    for (var i = 0; i < buttons.length; i += 1) {
+      buttons[i].addEventListener('click', function (event) {
+        var nextPref = normalizePref(event.currentTarget.getAttribute('data-theme-value'));
+        currentPref = nextPref;
+        savePref(nextPref);
+        applyTheme(nextPref);
+      });
+    }
+    syncButtons(currentPref);
+  });
 })();

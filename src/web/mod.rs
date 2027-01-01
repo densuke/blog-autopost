@@ -96,7 +96,42 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             auth_middleware,
         ))
         .layer(cors)
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// 画面と API に適用する Content-Security-Policy。
+///
+/// 読み込み元を同一オリジンに限り、インラインのスクリプトとスタイルを禁止する。
+/// `blob:` は添付画像のプレビューに使う。
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'none'; connect-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'";
+
+/// すべてのレスポンスへ共通のセキュリティヘッダを付ける。
+///
+/// 最外周に置くことで、認証の早期終了や CORS のプリフライトにも付与される。
+/// 本文には触れないため、MCP の SSE を妨げない。
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, header};
+
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    response
 }
 
 /// CORS の設定を組み立てる。
@@ -494,6 +529,10 @@ mod tests {
         assert!(!is_public_path("/"));
         assert!(!is_public_path("/index.html"));
         assert!(!is_public_path("/api/config"));
+        assert!(!is_public_path("/app.js"));
+        assert!(!is_public_path("/core.js"));
+        assert!(!is_public_path("/dashboard.css"));
+        assert!(!is_public_path("/login.html"));
 
         // ServeDir はルート直下へ配信するため /static/... は存在しない。
         // 前方一致で余計なパスを開けていないことを確認する
@@ -1101,5 +1140,193 @@ mod tests {
         assert!(!v["update_available"].as_bool().unwrap());
         assert!(v["latest"].is_null());
         assert!(v["checked_at"].is_null());
+    }
+
+    // --- セキュリティヘッダ ---
+
+    const JS_MIMES: &[&str] = &["text/javascript", "application/javascript"];
+    const CSS_MIMES: &[&str] = &["text/css"];
+    const HTML_MIMES: &[&str] = &["text/html"];
+
+    /// 共通の4ヘッダを値の完全一致で照合する。
+    fn assert_security_headers(response: &axum::response::Response, label: &str) {
+        let expected = [
+            (
+                "content-security-policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; \
+                 media-src 'none'; connect-src 'self'; font-src 'self'; object-src 'none'; \
+                 frame-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
+            ),
+            ("x-content-type-options", "nosniff"),
+            ("x-frame-options", "DENY"),
+            ("referrer-policy", "same-origin"),
+        ];
+        for (name, value) in expected {
+            let actual: Vec<_> = response.headers().get_all(name).iter().collect();
+            assert_eq!(actual, [value], "{label}: {name}");
+        }
+    }
+
+    /// `Content-Type` が候補のいずれかであることを確認する。
+    fn assert_mime(response: &axum::response::Response, allowed: &[&str], label: &str) {
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let mime = content_type.split(';').next().unwrap_or_default().trim();
+        assert!(allowed.contains(&mime), "{label}: {content_type}");
+    }
+
+    async fn get_path(app: &TestApp, path: &str, cookie: Option<&str>) -> axum::response::Response {
+        let mut builder = Request::builder().uri(path);
+        if let Some(cookie) = cookie {
+            builder = builder.header(axum::http::header::COOKIE, cookie);
+        }
+        app.router
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ログイン画面は未認証でもセキュリティヘッダ付きで返る() {
+        let app = setup_test_app(None);
+
+        let response = get_path(&app, "/login", None).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_mime(&response, HTML_MIMES, "/login");
+        assert_security_headers(&response, "/login");
+    }
+
+    #[tokio::test]
+    async fn 公開アセットは未認証でもセキュリティヘッダ付きで返る() {
+        let app = setup_test_app(None);
+
+        for (path, mimes) in [("/theme.js", JS_MIMES), ("/theme.css", CSS_MIMES)] {
+            let response = get_path(&app, path, None).await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_mime(&response, mimes, path);
+            assert_security_headers(&response, path);
+        }
+    }
+
+    #[tokio::test]
+    async fn 保護された画面とアセットは未認証だとログインへ転送する() {
+        let app = setup_test_app(None);
+
+        for path in [
+            "/",
+            "/index.html",
+            "/login.html",
+            "/dashboard.css",
+            "/core.js",
+            "/ui.js",
+            "/app.js",
+            "/compose.js",
+            "/schedules.js",
+            "/edit.js",
+        ] {
+            let response = get_path(&app, path, None).await;
+
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_eq!(
+                response.headers()[axum::http::header::LOCATION],
+                "/login",
+                "{path}"
+            );
+            assert_security_headers(&response, path);
+        }
+    }
+
+    #[tokio::test]
+    async fn 認証済みなら画面と全アセットがセキュリティヘッダ付きで返る() {
+        let app = setup_test_app(None);
+        app.state.sessions.write().await.insert(
+            "my-session-id".to_string(),
+            session::Session::new("admin".to_string(), 24),
+        );
+
+        for (path, mimes) in [
+            ("/", HTML_MIMES),
+            ("/theme.css", CSS_MIMES),
+            ("/dashboard.css", CSS_MIMES),
+            ("/theme.js", JS_MIMES),
+            ("/core.js", JS_MIMES),
+            ("/ui.js", JS_MIMES),
+            ("/app.js", JS_MIMES),
+            ("/compose.js", JS_MIMES),
+            ("/schedules.js", JS_MIMES),
+            ("/edit.js", JS_MIMES),
+        ] {
+            let response = get_path(&app, path, Some("session_id=my-session-id")).await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_mime(&response, mimes, path);
+            assert_security_headers(&response, path);
+        }
+    }
+
+    #[tokio::test]
+    async fn 未認証のapiは401のままセキュリティヘッダが付く() {
+        let app = setup_test_app(None);
+
+        let response = get_path(&app, "/api/config", None).await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_security_headers(&response, "/api/config");
+    }
+
+    #[tokio::test]
+    async fn ログイン成功の応答はcookieとセキュリティヘッダが共存する() {
+        let app = setup_test_app(None);
+
+        let response = app
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/login")
+                    .header(
+                        axum::http::header::CONTENT_TYPE,
+                        "application/x-www-form-urlencoded",
+                    )
+                    .body(Body::from(format!(
+                        "username={TEST_USERNAME}&password={TEST_PASSWORD}"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(session_set_cookie(&response).is_some());
+        assert_security_headers(&response, "POST /login");
+    }
+
+    #[tokio::test]
+    async fn プリフライトの応答はcorsとセキュリティヘッダが共存する() {
+        let app = setup_test_app_with_config(None, |config| {
+            if let Some(ref mut auth) = config.web_auth {
+                auth.allowed_origins = Some(vec!["https://ui.example.com".to_string()]);
+            }
+        });
+
+        let response = app
+            .router
+            .clone()
+            .oneshot(preflight("https://ui.example.com"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            allow_origin(&response).as_deref(),
+            Some("https://ui.example.com")
+        );
+        assert_security_headers(&response, "OPTIONS /api/config");
     }
 }
