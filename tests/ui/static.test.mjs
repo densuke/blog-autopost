@@ -271,11 +271,11 @@ test('10. ES Module の import が一方向依存規則に従い、import した
     const code = stripJsComments(readStatic(file));
     const allowed = ALLOWED_IMPORTS[file];
 
-    for (const m of code.matchAll(/\bimport\s+(['"])([^'"]+)\1(?:\s*;)?/g)) {
+    for (const m of code.matchAll(/\bimport\s*(['"])([^'"]+)\1/g)) {
       assert.fail(`${file}: 副作用のみの import は許可されていません: ${m[2]}`);
     }
 
-    for (const m of code.matchAll(/\bimport\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\2(?:\s*;)?/g)) {
+    for (const m of code.matchAll(/\bimport(?=\s|[{*])([\s\S]*?)\bfrom\s*(['"])([^'"]+)\2/g)) {
       const spec = m[1].trim();
       const targetPath = m[3];
       assert.ok(targetPath.startsWith('./'), `${file}: 相対パス以外の import は禁止されています: ${targetPath}`);
@@ -297,7 +297,9 @@ test('10. ES Module の import が一方向依存規則に従い、import した
             `${file}: ${targetFile} から import した "${importedName}" が export されていません`,
           );
         }
-      } else if (!spec.startsWith('*')) {
+      }
+      const rest = spec.replace(/\{[^}]*\}/, '').replace(/,/g, '').trim();
+      if (rest && !rest.startsWith('*')) {
         assert.ok(
           targetExports.has('default'),
           `${file}: ${targetFile} から default import していますが default export がありません`,
@@ -315,7 +317,12 @@ test('11. static/login.html が参照する資産が /theme.js と /theme.css �
 test('12. ログアウトが method="post" の <form action="/logout"> だけで /logout への <a> リンクがない', () => {
   for (const file of HTML_FILES) {
     const cleaned = stripHtmlComments(readStatic(file));
-    for (const { tag, attrs, raw, index } of extractTags(cleaned)) {
+    for (const { tag, attrs, raw } of extractTags(cleaned)) {
+      const bare = stripQuotedValues(attrs);
+      assert.equal(/\sformmethod(?=\s|=|$)/i.test(bare), false, `${file}: formmethod 属性は禁止です: ${raw}`);
+      for (const fa of extractAttrValues(attrs, 'formaction')) {
+        assert.equal(fa.toLowerCase().includes('/logout'), false, `${file}: formaction による /logout 指定は禁止です: ${raw}`);
+      }
       if (tag === 'a') {
         for (const href of extractAttrValues(attrs, 'href')) {
           assert.equal(href.toLowerCase().includes('/logout'), false, `${file}: /logout への <a> リンクは禁止です: ${raw}`);
@@ -326,14 +333,6 @@ test('12. ログアウトが method="post" の <form action="/logout"> だけで
         if (actions.some((a) => a.toLowerCase() === '/logout')) {
           const methods = extractAttrValues(attrs, 'method').map((m) => m.toLowerCase());
           assert.deepEqual(methods, ['post'], `${file}: /logout フォームは method="post" のみ許可です: ${raw}`);
-          const endIdx = cleaned.slice(index).search(/<\/form\s*>/i);
-          assert.ok(endIdx !== -1, `${file}: /logout フォームが閉じられていません`);
-          const inner = cleaned.slice(index + raw.length, index + endIdx);
-          for (const innerTag of extractTags(inner)) {
-            const bare = stripQuotedValues(innerTag.attrs);
-            assert.equal(/\sformmethod\s*=/i.test(bare), false, `${file}: /logout フォーム内の formmethod 上書きは禁止です: ${innerTag.raw}`);
-            assert.equal(/\sformaction\s*=/i.test(bare), false, `${file}: /logout フォーム内の formaction 上書きは禁止です: ${innerTag.raw}`);
-          }
         }
       }
     }

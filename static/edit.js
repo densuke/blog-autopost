@@ -18,6 +18,8 @@ export function initEdit() {
   });
   document.getElementById('edit-save-btn').addEventListener('click', saveEdit);
   dialog.addEventListener('close', () => {
+    // 前の非同期 close 発火前に別予約を開き直していたら新しい current を消さない
+    if (dialog.open) return;
     const closed = current;
     if (!closed) return;
     current = null;
@@ -95,8 +97,8 @@ async function putEdit(editing, body) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     appendLog(`予約 ${editing.post.id} を更新しました`);
     if (current === editing) {
-      document.getElementById('edit-modal').close();
       current = null;
+      document.getElementById('edit-modal').close();
     }
     showToast('予約を更新しました', 'success');
     await editing.onSaved();

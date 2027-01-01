@@ -378,7 +378,7 @@ function onListClick(event) {
   else if (action === 'edit') {
     if (busy) { showToast(BUSY_MESSAGE, 'warning'); return; }
     const post = posts.find((p) => p.id === id);
-    if (post) openEdit(post, { accounts: currentAccounts, onSaved: () => loadSchedules(), runExclusive: runWithBusy, onClosed: restoreEditFocus });
+    if (post) openEdit(post, { accounts: currentAccounts, onSaved: async () => { await loadSchedules(); restoreEditFocus(id); }, runExclusive: runWithBusy, onClosed: restoreEditFocus });
   }
 }
 
