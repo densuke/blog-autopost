@@ -199,6 +199,7 @@ input[type="checkbox"]:disabled,
 input[type="radio"]:disabled {
   background-color: var(--color-disabled-bg);
   border-color: var(--color-disabled-text);
+  border-style: dashed;
   cursor: not-allowed;
 }
 

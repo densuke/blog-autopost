@@ -61,16 +61,21 @@ function stripJsComments(source) {
 }
 
 function extractTags(html) {
-  return [...stripHtmlComments(html).matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^>]*?)?)>/g)].map((m) => ({
+  return [...stripHtmlComments(html).matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g)].map((m) => ({
     tag: m[1].toLowerCase(),
     attrs: m[2] ?? '',
     raw: m[0],
+    index: m.index ?? 0,
   }));
 }
 
 function extractAttrValues(attrs, attrName) {
-  const re = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'gi');
-  return [...attrs.matchAll(re)].map((m) => m[1] ?? m[2] ?? '');
+  const re = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, 'gi');
+  return [...attrs.matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3] ?? '');
+}
+
+function stripQuotedValues(attrs) {
+  return attrs.replace(/"[^"]*"|'[^']*'/g, '""');
 }
 
 function collectHtmlIds(html) {
@@ -171,9 +176,10 @@ test('4. 本文のある <script>、<style>、style=、on*=、placeholder= が�
     assert.equal(/<style\b/i.test(cleaned), false, `${file}: <style> タグが禁止されています`);
 
     for (const { raw, attrs } of extractTags(cleaned)) {
-      assert.equal(/\s+style\s*=/i.test(attrs), false, `${file}: style 属性が禁止されています: ${raw}`);
-      assert.equal(/\s+on[a-z]+\s*=/i.test(attrs), false, `${file}: on* イベント属性が禁止されています: ${raw}`);
-      assert.equal(/\s+placeholder\s*=/i.test(attrs), false, `${file}: placeholder 属性が禁止されています: ${raw}`);
+      const bareAttrs = stripQuotedValues(attrs);
+      assert.equal(/\sstyle\s*=/i.test(bareAttrs), false, `${file}: style 属性が禁止されています: ${raw}`);
+      assert.equal(/\son[a-z]+\s*=/i.test(bareAttrs), false, `${file}: on* イベント属性が禁止されています: ${raw}`);
+      assert.equal(/\splaceholder\s*=/i.test(bareAttrs), false, `${file}: placeholder 属性が禁止されています: ${raw}`);
     }
   }
 });
@@ -265,11 +271,11 @@ test('10. ES Module の import が一方向依存規則に従い、import した
     const code = stripJsComments(readStatic(file));
     const allowed = ALLOWED_IMPORTS[file];
 
-    for (const m of code.matchAll(/\bimport\s+(['"])([^'"]+)\1\s*;/g)) {
+    for (const m of code.matchAll(/\bimport\s+(['"])([^'"]+)\1(?:\s*;)?/g)) {
       assert.fail(`${file}: 副作用のみの import は許可されていません: ${m[2]}`);
     }
 
-    for (const m of code.matchAll(/\bimport\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\2\s*;/g)) {
+    for (const m of code.matchAll(/\bimport\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\2(?:\s*;)?/g)) {
       const spec = m[1].trim();
       const targetPath = m[3];
       assert.ok(targetPath.startsWith('./'), `${file}: 相対パス以外の import は禁止されています: ${targetPath}`);
@@ -309,17 +315,25 @@ test('11. static/login.html が参照する資産が /theme.js と /theme.css �
 test('12. ログアウトが method="post" の <form action="/logout"> だけで /logout への <a> リンクがない', () => {
   for (const file of HTML_FILES) {
     const cleaned = stripHtmlComments(readStatic(file));
-    for (const { tag, attrs, raw } of extractTags(cleaned)) {
+    for (const { tag, attrs, raw, index } of extractTags(cleaned)) {
       if (tag === 'a') {
         for (const href of extractAttrValues(attrs, 'href')) {
-          assert.equal(href.includes('/logout'), false, `${file}: /logout への <a> リンクは禁止です: ${raw}`);
+          assert.equal(href.toLowerCase().includes('/logout'), false, `${file}: /logout への <a> リンクは禁止です: ${raw}`);
         }
       }
       if (tag === 'form') {
         const actions = extractAttrValues(attrs, 'action');
-        if (actions.includes('/logout')) {
+        if (actions.some((a) => a.toLowerCase() === '/logout')) {
           const methods = extractAttrValues(attrs, 'method').map((m) => m.toLowerCase());
           assert.deepEqual(methods, ['post'], `${file}: /logout フォームは method="post" のみ許可です: ${raw}`);
+          const endIdx = cleaned.slice(index).search(/<\/form\s*>/i);
+          assert.ok(endIdx !== -1, `${file}: /logout フォームが閉じられていません`);
+          const inner = cleaned.slice(index + raw.length, index + endIdx);
+          for (const innerTag of extractTags(inner)) {
+            const bare = stripQuotedValues(innerTag.attrs);
+            assert.equal(/\sformmethod\s*=/i.test(bare), false, `${file}: /logout フォーム内の formmethod 上書きは禁止です: ${innerTag.raw}`);
+            assert.equal(/\sformaction\s*=/i.test(bare), false, `${file}: /logout フォーム内の formaction 上書きは禁止です: ${innerTag.raw}`);
+          }
         }
       }
     }
@@ -332,7 +346,7 @@ test('12. ログアウトが method="post" の <form action="/logout"> だけで
 });
 
 test('13. 旧紫配色・外部フレームワーク残骸が static/ 全体で 0 件', () => {
-  const forbidden = /(?:tailwindcss|daisyui|glass-panel|applyTailwindSlatePalette|schedules-tbody)/i;
+  const forbidden = /(?:tailwindcss|daisyui|glass-panel|applyTailwindSlatePalette|schedules-tbody|#4c1d95|#ede9fe)/i;
   for (const file of EXPECTED_FILES) {
     const match = readStatic(file).match(forbidden);
     assert.equal(match, null, `${file}: 旧実装の残骸 "${match?.[0]}" が残っています`);
