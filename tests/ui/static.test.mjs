@@ -337,6 +337,7 @@ test('12. ログアウトが method="post" の <form action="/logout"> だけで
           assert.ok(endIdx !== -1, `${file}: /logout フォームが閉じられていません`);
           const inner = cleaned.slice(index + raw.length, index + endIdx);
           for (const innerTag of extractTags(inner)) {
+            assert.notEqual(innerTag.tag, 'form', `${file}: /logout フォームが次のフォーム開始前に閉じられていません`);
             const innerBare = stripQuotedValues(innerTag.attrs);
             assert.equal(/\sformaction(?=\s|=|\/|$)/i.test(innerBare), false, `${file}: /logout フォーム内の formaction 上書きは禁止です: ${innerTag.raw}`);
           }
