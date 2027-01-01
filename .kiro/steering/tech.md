@@ -20,7 +20,11 @@ Rust (edition 2024) 単一クレート `blog-autopost-rs` として実装され�
 - **タイミング管理 (`src/timing.rs`)**: 曜日と時刻の許可リストから
   次に投稿可能な枠を算出します。
 - **Web UI / API (`src/web/`, `static/`)**: `axum` によるHTTPサーバ。
-  画面は `static/index.html`, `static/login.html`, `static/theme.css`, `static/theme.js` を直接配信します。
+  `static/` 直下の11ファイル (`index.html`, `login.html`, `theme.css`, `dashboard.css`,
+  `theme.js`, `core.js`, `ui.js`, `app.js`, `compose.js`, `schedules.js`, `edit.js`) を
+  画面として直接配信します。Tailwind Play CDN と DaisyUI などの外部CDNは使いません。
+  UI用の公開パスは `/login`, `/theme.js`, `/theme.css` の3件です。厳格CSPを適用し、
+  `img-src 'self' blob:` など自己オリジンを基本としたポリシーを維持します。
 - **デーモン (`src/commands/daemon.rs`)**: `tokio-cron-scheduler` により
   フィード監視と予約投稿の実行を毎分起動します。
 
@@ -93,6 +97,7 @@ cp config.yml.template config.yml
 - 予約投稿の操作: `cargo run -- schedule list` / `schedule add` など
 - 全フィードを既読化: `just touch-rss-posted`
 - Web UI 起動: `just run-web` (`cargo run -- serve`、既定ポート 8080)
+- Web UI テスト: `node --test tests/ui/*.test.mjs`
 - テスト: `just test` (`cargo test`)
 - カバレッジ: `just cov` / `just test-cov` / `just cov-check`
 - リリースビルド: `just build-x86` / `just dist`
