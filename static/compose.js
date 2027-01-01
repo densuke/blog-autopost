@@ -86,7 +86,7 @@ async function uploadMedia(file, media) {
   form.append('files', file);
   try {
     const res = await fetch('/api/upload', { method: 'POST', body: form });
-    if (!res.ok) throw new Error(`アップロードに失敗しました（HTTP ${res.status}）`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const path = data.paths?.[0];
     if (data.success !== true || typeof path !== 'string' || path.length === 0) {
@@ -195,7 +195,7 @@ function logStart(body) {
   }
   const when = body.schedule_type === 'next'
     ? '次の投稿枠'
-    : new Date(body.scheduled_at).toLocaleString();
+    : new Date(body.scheduled_at).toLocaleString('ja-JP');
   appendLog(`${targets} への投稿を予約しています（${when}）...`);
 }
 
@@ -245,7 +245,7 @@ async function submitPost(button, onScheduled) {
   try {
     await send(request.body, onScheduled);
   } catch (err) {
-    showToast(err.message || '通信に失敗しました', 'error');
+    showToast('通信に失敗しました', 'error');
     appendLog(`通信に失敗しました: ${err.message}`, true);
   } finally {
     button.disabled = false;

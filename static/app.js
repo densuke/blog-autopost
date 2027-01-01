@@ -1,3 +1,5 @@
+// ダッシュボードの初期化・版表示・キーボード操作ヘルプを担う
+
 import { resolveSnsAccounts, shouldOpenHelp } from './core.js';
 import { showToast, appendLog } from './ui.js';
 import { initCompose } from './compose.js';
@@ -32,7 +34,7 @@ helpDialog?.addEventListener('close', () => {
   ) {
     target.focus();
   } else {
-    document.getElementById('keyboard-help-btn')?.focus();
+    helpButton?.focus();
   }
   lastFocused = null;
 });
@@ -64,7 +66,6 @@ async function loadVersion() {
       el.title = `新しいバージョン v${v.latest} が公開されています（確認: ${v.checked_at || '不明'}）`;
     } else {
       el.textContent = `v${v.current}`;
-      el.classList.remove('has-update');
       el.title = v.checked_at
         ? `最新です（確認: ${v.checked_at}）`
         : '稼働中のバージョン（更新確認は未完了）';
@@ -78,35 +79,27 @@ void loadVersion();
 
 // 設定に失敗しても予約一覧の初期化を続ける。
 async function loadConfig() {
-  let data;
+  let data = null;
   try {
     const res = await fetch('/api/config');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     data = await res.json();
   } catch (error) {
     const message = '設定の読み込みに失敗しました';
+    const detail = error?.message ?? String(error);
     showToast(message, 'error');
-    appendLog(message, true);
-    const blogName = document.getElementById('blog-name');
-    if (blogName) blogName.textContent = message;
-    initCompose({
-      accounts: null,
-      aiNote: '',
-      onScheduled: () => loadSchedules(),
-    });
-    initSchedules({ accounts: [] });
-    return;
+    appendLog(`${message}: ${detail}`, true);
   }
 
   const blogName = document.getElementById('blog-name');
-  if (blogName) blogName.textContent = data.blog_name ?? '';
-  const accounts = resolveSnsAccounts(data);
+  if (blogName) blogName.textContent = data ? (data.blog_name ?? '') : '設定の読み込みに失敗しました';
+  const accounts = data ? resolveSnsAccounts(data) : null;
   initCompose({
     accounts,
-    aiNote: data.ai_generated_note || '',
+    aiNote: data?.ai_generated_note || '',
     onScheduled: () => loadSchedules(),
   });
-  initSchedules({ accounts });
+  initSchedules({ accounts: accounts ?? [] });
 }
 
 await loadConfig();

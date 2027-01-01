@@ -29,7 +29,6 @@
 main { display: grid; gap: 1.5rem; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
 .push-end { margin-inline-start: auto; }
-fieldset.field { min-inline-size: 0; }
 
 .page-header,
 .header-actions,
@@ -51,7 +50,6 @@ fieldset.field { min-inline-size: 0; }
 .media-status,
 .schedule-content,
 .schedule-error,
-.log > div,
 .log-entry,
 .toast {
   overflow-wrap: anywhere;
@@ -282,8 +280,6 @@ dialog h2 { margin: 0 0 1rem; font-size: 1.25rem; line-height: 1.35; }
 
 #toast-status,
 #toast-error { display: grid; gap: 0.5rem; }
-#toast-status:empty,
-#toast-error:empty { display: none; }
 
 .toast {
   pointer-events: auto;
