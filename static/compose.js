@@ -23,15 +23,18 @@ function initTargets(accounts) {
 }
 
 function initScheduleType() {
+  const syncCustomDate = () => {
+    const selected = document.querySelector('input[name="schedule-type"]:checked');
+    const custom = selected?.value === 'custom';
+    byId('custom-date-container').hidden = !custom;
+    if (custom && !byId('scheduled-at').value) {
+      byId('scheduled-at').value = toLocalInputValue(new Date(Date.now() + ONE_HOUR_MS));
+    }
+  };
   for (const radio of document.querySelectorAll('input[name="schedule-type"]')) {
-    radio.addEventListener('change', () => {
-      const custom = radio.value === 'custom';
-      byId('custom-date-container').hidden = !custom;
-      if (custom) {
-        byId('scheduled-at').value = toLocalInputValue(new Date(Date.now() + ONE_HOUR_MS));
-      }
-    });
+    radio.addEventListener('change', syncCustomDate);
   }
+  syncCustomDate();
 }
 
 function setStatus(media, status, text) {

@@ -10,17 +10,26 @@ import { appendLog, renderSnsCheckboxes, showToast } from './ui.js';
 
 let current = null;
 
-/** 編集ダイアログの保存・キャンセルボタンを結線する */
+/** 編集ダイアログの保存・キャンセルボタンと終了時フォーカス復帰を結線する */
 export function initEdit() {
+  const dialog = document.getElementById('edit-modal');
   document.getElementById('edit-cancel-btn').addEventListener('click', () => {
-    document.getElementById('edit-modal').close();
+    dialog.close();
   });
   document.getElementById('edit-save-btn').addEventListener('click', saveEdit);
+  dialog.addEventListener('close', () => {
+    const closed = current;
+    if (!closed) return;
+    current = null;
+    const lost = !closed.trigger?.isConnected || closed.trigger.disabled
+      || document.activeElement === document.body || document.activeElement?.disabled;
+    if (lost) closed.onClosed?.(closed.post.id);
+  });
 }
 
 /** 編集ダイアログに予約内容を展開して開く */
-export function openEdit(post, { accounts, onSaved, runExclusive }) {
-  current = { post, accounts, onSaved, runExclusive };
+export function openEdit(post, { accounts, onSaved, runExclusive, onClosed }) {
+  current = { post, accounts, onSaved, runExclusive, onClosed, trigger: document.activeElement };
   const error = document.getElementById('edit-error');
   error.textContent = '';
   error.hidden = true;
@@ -96,7 +105,13 @@ async function putEdit(editing, body) {
     appendLog(`予約 ${editing.post.id} の更新に失敗しました: ${message}`, true);
     if (current === editing) showEditError(`予約の更新に失敗しました: ${message}`);
   } finally {
-    if (current === editing) saveButton.disabled = false;
+    if (current === editing) {
+      saveButton.disabled = false;
+      const dialog = document.getElementById('edit-modal');
+      if (dialog.open && (document.activeElement === document.body || document.activeElement === dialog)) {
+        saveButton.focus();
+      }
+    }
   }
 }
 

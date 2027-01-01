@@ -156,6 +156,12 @@ function applyFocus(captured, { restoreFocus, neighborIds }) {
   target.focus();
 }
 
+function restoreEditFocus(id) {
+  if (document.querySelector('dialog[open]')) return;
+  const active = document.activeElement;
+  if (active === document.body || active?.disabled) (rowControl(id, 'edit') ?? byId('schedules-heading')).focus();
+}
+
 function showMessage(text) {
   const message = byId('schedules-message');
   message.textContent = text;
@@ -372,7 +378,7 @@ function onListClick(event) {
   else if (action === 'edit') {
     if (busy) { showToast(BUSY_MESSAGE, 'warning'); return; }
     const post = posts.find((p) => p.id === id);
-    if (post) openEdit(post, { accounts: currentAccounts, onSaved: () => loadSchedules(), runExclusive: runWithBusy });
+    if (post) openEdit(post, { accounts: currentAccounts, onSaved: () => loadSchedules(), runExclusive: runWithBusy, onClosed: restoreEditFocus });
   }
 }
 
