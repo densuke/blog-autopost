@@ -317,9 +317,9 @@ test('11. static/login.html が参照する資産が /theme.js と /theme.css �
 test('12. ログアウトが method="post" の <form action="/logout"> だけで /logout への <a> リンクがない', () => {
   for (const file of HTML_FILES) {
     const cleaned = stripHtmlComments(readStatic(file));
-    for (const { tag, attrs, raw } of extractTags(cleaned)) {
+    for (const { tag, attrs, raw, index } of extractTags(cleaned)) {
       const bare = stripQuotedValues(attrs);
-      assert.equal(/\sformmethod(?=\s|=|$)/i.test(bare), false, `${file}: formmethod 属性は禁止です: ${raw}`);
+      assert.equal(/\sformmethod(?=\s|=|\/|$)/i.test(bare), false, `${file}: formmethod 属性は禁止です: ${raw}`);
       for (const fa of extractAttrValues(attrs, 'formaction')) {
         assert.equal(fa.toLowerCase().includes('/logout'), false, `${file}: formaction による /logout 指定は禁止です: ${raw}`);
       }
@@ -333,6 +333,13 @@ test('12. ログアウトが method="post" の <form action="/logout"> だけで
         if (actions.some((a) => a.toLowerCase() === '/logout')) {
           const methods = extractAttrValues(attrs, 'method').map((m) => m.toLowerCase());
           assert.deepEqual(methods, ['post'], `${file}: /logout フォームは method="post" のみ許可です: ${raw}`);
+          const endIdx = cleaned.slice(index).search(/<\/form\s*>/i);
+          assert.ok(endIdx !== -1, `${file}: /logout フォームが閉じられていません`);
+          const inner = cleaned.slice(index + raw.length, index + endIdx);
+          for (const innerTag of extractTags(inner)) {
+            const innerBare = stripQuotedValues(innerTag.attrs);
+            assert.equal(/\sformaction(?=\s|=|\/|$)/i.test(innerBare), false, `${file}: /logout フォーム内の formaction 上書きは禁止です: ${innerTag.raw}`);
+          }
         }
       }
     }
