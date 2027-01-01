@@ -20,11 +20,12 @@
 ├── docs/                # 補足ドキュメント
 ├── src/                 # ソースコード
 ├── static/              # Web UI の実体(直下11ファイル。詳細は下記)
+├── tests/ui/            # Web UI の単体・静的契約テスト(core/theme/static)
 └── data/                # 実行時に生成されるデータ(git管理外)
 ```
 
-`tests/` ディレクトリは存在しません。テストはすべて各モジュール内の
-`#[cfg(test)] mod tests` に置く方針です。
+Rust のテストは各モジュール内の `#[cfg(test)] mod tests` に置き、Web UI の
+単体・静的契約テストは `tests/ui/` に置く方針です。
 
 ## 2. `src/` の構成
 

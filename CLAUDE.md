@@ -76,6 +76,9 @@ just cov-check
 
 # 特定テストのみ実行
 cargo test article::store
+
+# Web UI の単体・静的契約テスト（Node 標準テストランナー、外部 npm 依存なし）
+node --test tests/ui/*.test.mjs
 ```
 
 ### リリースビルド
