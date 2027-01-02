@@ -131,6 +131,11 @@ impl ScheduledPostExecutor {
                 }
             }
 
+            // ドライランで状態を変えると、本番で投稿されなくなる
+            if self.dry_run {
+                continue;
+            }
+
             // ステータスの更新
             let now_updated = Local::now();
             post.updated_at = now_updated;
@@ -148,6 +153,10 @@ impl ScheduledPostExecutor {
 
             let post_id = post.id.clone();
             self.store.update_post(&post_id, post).await?;
+        }
+
+        if self.dry_run {
+            return Ok(());
         }
 
         // クリーンアップ：設定された保持期間以上経過した完了投稿を削除
@@ -415,26 +424,36 @@ mod tests {
         );
     }
 
-    /// ドライランでは実際に送信せず、投稿済みとして扱う。
+    /// ドライランでは送信せず、予約データも一切変更しない。
+    ///
+    /// 投稿済みや失敗に変えると、その予約は本番で投稿されなくなる。
     #[tokio::test]
-    async fn test_dry_run_does_not_post() {
-        let (store, _tmp) = temp_store();
-        let post = seed_due_post(&store, "ドライラン", vec!["mock-main".to_string()]).await;
+    async fn ドライランは送信せず予約データも変えない() {
+        let (store, tmp) = temp_store();
+        seed_due_post(&store, "宛先あり", vec!["mock-main".to_string()]).await;
+        seed_due_post(&store, "宛先不明", vec!["存在しないSNS".to_string()]).await;
 
-        let client = Arc::new(MockSnsClient::new("mock-main", MockBehavior::Error));
+        // 通常の実行なら保持期間切れで削除される完了済みレコード
+        let stale = Local::now() - Duration::hours(48);
+        let mut done = ScheduledPost::new("古い完了分".to_string(), stale, vec![], vec![]);
+        done.status = "投稿済み".to_string();
+        done.updated_at = stale;
+        store.create_post(done).await.unwrap();
+
+        let before = std::fs::read_to_string(tmp.path()).unwrap();
+
+        let client = Arc::new(MockSnsClient::success("mock-main"));
         let clients: Vec<Arc<dyn SnsClient + Send + Sync>> = vec![client.clone()];
         ScheduledPostExecutor::new(store.clone(), clients, true)
             .execute_pending_posts()
             .await
             .unwrap();
 
-        // Error を返すモックだが、ドライランなので呼ばれず成功扱いになる
         assert!(
             client.received.lock().unwrap().is_empty(),
             "送信してはいけない"
         );
-        let updated = store.get_post_by_id(&post.id).await.unwrap().unwrap();
-        assert_eq!(updated.status, "投稿済み");
+        assert_eq!(std::fs::read_to_string(tmp.path()).unwrap(), before);
     }
 
     /// media_files のURLは image_url、ローカルパスは media_paths として渡される。
