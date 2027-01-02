@@ -810,6 +810,18 @@ pub async fn get_login_page() -> impl axum::response::IntoResponse {
     }
 }
 
+/// 案内文を差し込んだログイン画面を返す。
+///
+/// `message` はエスケープしない。利用者の入力を渡してはならない。
+fn login_error_page(status: StatusCode, message: &str) -> axum::response::Response {
+    let notice = format!(r#"<p class="field-error" role="alert">{message}</p>"#);
+    let html = match std::fs::read_to_string("static/login.html") {
+        Ok(html) => html.replacen("<form ", &format!("{notice}\n    <form "), 1),
+        Err(_) => notice,
+    };
+    (status, axum::response::Html(html)).into_response()
+}
+
 /// `POST /login` — ログインを受け付け、セッション Cookie を発行する。
 ///
 /// `Secure` を付けるかどうかの判定に元リクエストの情報が要るため、
@@ -832,13 +844,17 @@ pub async fn login_submit(
 
     if let Err(retry_after) = state.login_rate_limiter.check(&rate_key).await {
         println!("Too many login attempts for {}", rate_key);
-        return axum::response::Response::builder()
-            .status(StatusCode::TOO_MANY_REQUESTS)
-            .header(axum::http::header::RETRY_AFTER, retry_after.to_string())
-            .body(axum::body::Body::from(
-                "Too many login attempts. Please wait and try again.",
-            ))
-            .expect("固定のレスポンスなので組み立てに失敗しない");
+        let page = login_error_page(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!(
+                "ログインの失敗が続いたため制限中です。{retry_after}秒後にもう一度お試しください"
+            ),
+        );
+        return (
+            [(axum::http::header::RETRY_AFTER, retry_after.to_string())],
+            page,
+        )
+            .into_response();
     }
 
     let mut verified = false;
@@ -862,7 +878,10 @@ pub async fn login_submit(
 
     if !verified {
         state.login_rate_limiter.record_failure(&rate_key).await;
-        return StatusCode::UNAUTHORIZED.into_response();
+        return login_error_page(
+            StatusCode::UNAUTHORIZED,
+            "ユーザー名またはパスワードが違います",
+        );
     }
 
     state.login_rate_limiter.record_success(&rate_key).await;
@@ -1659,6 +1678,82 @@ mod tests {
         let response = app.router.clone().oneshot(request).await.unwrap();
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// 応答がログイン画面のHTMLであることを確かめ、本文を返す。
+    async fn login_page_body(response: axum::response::Response) -> String {
+        let content_type = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(content_type.starts_with("text/html"), "{content_type}");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains(r#"<form action="/login""#), "{body}");
+        body
+    }
+
+    /// 失敗したら、入力し直せるログイン画面と案内を返す。
+    /// どちらが違うかは攻撃の手がかりになるので、応答で区別できてはならない。
+    #[tokio::test]
+    async fn ログイン失敗はどちらの誤りでも同じ案内付きの画面を返す() {
+        let app = app_with_auth();
+        let mut bodies = Vec::new();
+        for credentials in [
+            format!("username={TEST_USERNAME}&password=wrong"),
+            format!("username=someone&password={TEST_PASSWORD}"),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(credentials))
+                .unwrap();
+            let response = app.router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            bodies.push(login_page_body(response).await);
+        }
+
+        let message = "ユーザー名またはパスワードが違います";
+        assert!(bodies[0].contains(message), "{}", bodies[0]);
+        assert_eq!(bodies[0], bodies[1]);
+
+        let request = Request::builder()
+            .uri("/login")
+            .body(Body::empty())
+            .unwrap();
+        let first_visit = app.router.clone().oneshot(request).await.unwrap();
+        assert!(!login_page_body(first_visit).await.contains(message));
+    }
+
+    /// 試行制限中も、待ち時間の案内付きのログイン画面を返す。
+    #[tokio::test]
+    async fn 試行制限中は待ち時間の案内付きの画面を返す() {
+        let app = setup_test_app_with_config(None, |config| {
+            if let Some(ref mut auth) = config.web_auth {
+                auth.login_max_attempts = Some(1);
+                auth.login_window_seconds = Some(60);
+            }
+        });
+        let _ = app
+            .router
+            .clone()
+            .oneshot(failed_login_request())
+            .await
+            .unwrap();
+        let response = app
+            .router
+            .clone()
+            .oneshot(failed_login_request())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after = response.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body = login_page_body(response).await;
+        assert!(body.contains(&format!("{retry_after}秒後")), "{body}");
     }
 
     /// web_auth 未設定の場合は500になる。
